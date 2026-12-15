@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from scoring import validate_scores
 from round_admin import LiveRoundUI
 from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
-from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
+from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, validate_payment_url
 
 LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
@@ -49,6 +49,7 @@ FIELDS = [
     ("included", "Что включено (до 250 символов):"),
     ("levels", "Допустимые уровни через запятую или «-» для всех:"),
     ("close_at", "Окончание записи: ДД.ММ.ГГГГ ЧЧ:ММ. «-» — до начала игры."),
+    ("payment_url", "Пришлите HTTPS-ссылку на оплату или выберите «Без ссылки»."),
 ]
 
 
@@ -348,6 +349,8 @@ class App(LiveRoundUI, CourtCatalogUI):
         if e["status"] not in ("draft", "trash"):
             signups.append(f"<b>Идут: {n}/{e['capacity']}</b>\nОчередь: {waiting} · Не уверены: {unsure} · Не идут: {no}")
         text = "\n\n".join("\n".join(block) for block in (lines, details, venue, participation, signups) if block)
+        payment_note = ("\n\n<b>Запись строго после предоплаты ❗️</b>"
+                        if self.payment_button(e) else "")
         # Keep full names in the paginated list; leave room for its pointer in photo captions.
         suffix = "\n… Полный список — по кнопке ниже."
         for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Не уверены", ("unsure",)), ("Не идут", ("declined",))):
@@ -372,14 +375,24 @@ class App(LiveRoundUI, CourtCatalogUI):
                     line = heading + line
                 if r["status"] in ("unsure", "offered"):
                     line += " · " + LABELS[r["status"]]
-                if telegram_length(text + line + suffix) > budget:
-                    return text + suffix
+                if telegram_length(text + line + suffix + payment_note) > budget:
+                    return text + suffix + payment_note
                 text += line
-        return text
+        return text + payment_note
 
-    def event_keyboard(self, eid):
-        return kb([[("Иду", f"go:{eid}"), ("Не иду", f"no:{eid}"), ("Не уверен", f"queue:{eid}")],
+    @staticmethod
+    def payment_button(e):
+        link = e.get("payment_url")
+        if link and e["status"] in ("draft", "published", "closed"):
+            return {"text": "💳 ОПЛАТИТЬ", "url": link, "style": "success"}
+
+    def event_keyboard(self, eid, event=None):
+        event = event if event is not None else self.s.event(eid)
+        keyboard = kb([[("Иду", f"go:{eid}"), ("Не иду", f"no:{eid}"), ("Не уверен", f"queue:{eid}")],
                   [("Списки игроков", f"list:{eid}:0")]])
+        if button := self.payment_button(event):
+            keyboard["inline_keyboard"].insert(0, [button])
+        return keyboard
 
     def roster_text(self, eid, page=0):
         entries = self.public_roster(eid)
@@ -417,7 +430,8 @@ class App(LiveRoundUI, CourtCatalogUI):
         e = self.s.event(eid)
         if e["status"] in ("draft", "trash") and uid not in self.admins:
             raise RuleError("Турнир ещё не опубликован.")
-        keyboard = self.event_keyboard(eid) if e["status"] not in ("draft", "trash") else None
+        keyboard = self.event_keyboard(eid, e) if e["status"] not in ("draft", "trash") else (
+            {"inline_keyboard": [[self.payment_button(e)]]} if self.payment_button(e) else None)
         if e.get("photo"):
             return self.send_photo_card(uid, e, keyboard)
         return self.send(uid, self.card_text(e), keyboard)
@@ -429,7 +443,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             try:
                 group = self.group_id()
                 eid = e["id"]
-                keyboard = self.event_keyboard(eid)
+                keyboard = self.event_keyboard(eid, e)
                 if not e["roster_msg"] and not e["photo_msg"] and e.get("photo"):
                     message = self.send_photo_card(group, e, keyboard)
                     with self.s.db() as c:
@@ -553,6 +567,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         e = self.s.event(eid)
         if e["status"] in ("draft", "trash"):
             rows = ([[("Продолжить", f"edit:{eid}"), ("Предпросмотр", f"preview:{eid}")],
+                     [("Ссылка на оплату", f"edit_pay_url:{eid}")],
                      [("Опубликовать", f"publish:{eid}"), ("В корзину", f"trash_draft:{eid}")],
                       [("Добавить гостя без регистрации", f"signup_guest:{eid}"), ("Гости", f"signup_guests:{eid}")]]
                     if e["status"] == "draft" else
@@ -583,6 +598,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                   f"\nОплаты вне основного состава для проверки: {other_paid}",
                   kb([
                       [("Предпросмотр", f"preview:{eid}"), ("Редактировать", f"edit:{eid}")],
+                      *([[("Ссылка на оплату", f"edit_pay_url:{eid}")]] if e["status"] in ("published", "closed") else []),
                       [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
                       [("Опубликовать", f"publish:{eid}"), ("Закрыть запись", f"close:{eid}")],
                       *([[("Раунды и счёт", f"lr_hub:{eid}")]] if self.live_format(e) and e["status"] in ("published", "closed") else []),
@@ -1014,14 +1030,17 @@ class App(LiveRoundUI, CourtCatalogUI):
                        "price": [100, 150, 200]}.get(key, [])
             rows = [[(str(value), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
         if key in ("levels", "included") or key in session["data"]:
-            rows.append([("Готово", f"wiz:{token}:done")])
-        rows.append([("Пропустить", f"wiz:{token}:skip"), ("Назад", f"wiz:{token}:back")])
+            label = "Оставить ссылку" if key == "payment_url" else "Готово"
+            rows.append([(label, f"wiz:{token}:done")])
+        rows.append([("Без ссылки" if key == "payment_url" else "Пропустить", f"wiz:{token}:skip"),
+                     ("Назад", f"wiz:{token}:back")])
         rows.append([("Сохранить и выйти", f"wiz:{token}:cancel")])
         if session["data"].get(key) is not None and key != "photo":
             value = session["data"][key]
             if key in ("start", "close_at") and value:
                 value = datetime.fromtimestamp(value, TZ).strftime("%d.%m.%Y %H:%M")
-            prompt += "\nСохранено: " + esc(value)
+            prompt += "\nСохранено: " + (f'<a href="{esc(value)}">проверить ссылку</a>'
+                                           if key == "payment_url" else esc(value))
         self.persist_wizard(uid, session)
         text = f"Шаг {index+1}/{len(FIELDS)}\n{prompt}\nМожно ввести свой вариант сообщением."
         mid = session.get("prompt_mid")
@@ -1249,6 +1268,8 @@ class App(LiveRoundUI, CourtCatalogUI):
                 return int(value * 100)
             except (InvalidOperation, ValueError):
                 raise RuleError("Введите сумму от 0 до 1000000, максимум два знака после точки.") from None
+        if key == "payment_url":
+            return "" if text == "-" else validate_payment_url(text)
         if key == "location" and "location" in message:
             loc = message["location"]
             return f"https://maps.google.com/?q={loc['latitude']},{loc['longitude']}"
@@ -1809,7 +1830,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.payment_timer_callback(uid, p)
         elif a == "preview":
             self.show_event(uid, int(p[1]))
-        elif a == "edit":
+        elif a in ("edit", "edit_pay_url"):
             self.pause_wizard(uid)
             e = self.s.event(int(p[1]))
             if e["status"] not in ("draft", "published", "closed"):
@@ -1819,6 +1840,8 @@ class App(LiveRoundUI, CourtCatalogUI):
                 field = self.s.get_setting(f"draft_field:{e['id']}")
                 index = next((i for i, (key, _) in enumerate(FIELDS) if key == field),
                              self.legacy_wizard_index(self.s.get_setting(f"draft_step:{e['id']}", 0)))
+            if a == "edit_pay_url":
+                index = next(i for i, (key, _) in enumerate(FIELDS) if key == "payment_url")
             self.wizard_prompt(uid, {"kind": "wizard", "index": index, "eid": e["id"],
                                      "data": json.loads(e["data"])})
         elif a == "publish":
@@ -1884,7 +1907,9 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.pause_wizard(uid)
             raw = json.loads(source["data"])
             data = {key: raw[key] for key, _ in FIELDS
-                    if key not in ("start", "close_at") and key in raw and raw[key] is not None}
+                    if key not in ("start", "close_at", "payment_url") and key in raw and raw[key] is not None}
+            if raw.get("payment_url"):
+                self.send(uid, "Ссылка прошлого турнира не переносится. Добавьте актуальную в новом черновике.")
             self.repeat_prompt(uid, {"kind": "repeat", "step": "date", "data": data,
                                      "old_time": datetime.fromtimestamp(source["start"], TZ).strftime("%H:%M"),
                                      "cutoff_gap": max(0, source["start"] - source["close_at"])})
@@ -1896,6 +1921,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             data = json.loads(source["data"])
             data.pop("start", None)
             data.pop("close_at", None)
+            data.pop("payment_url", None)
             data["currency"] = AED
             eid = self.s.save_event(uid, data)
             self.send(uid, "Копия сохранена. Укажите новую дату и время; записи, очередь и оплаты не копируются.")
