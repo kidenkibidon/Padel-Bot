@@ -35,6 +35,7 @@ STATUSES = {"draft": "Черновик", "published": "Запись открыт
             "completed": "Завершён", "cancelled": "Отменён", "trash": "Корзина"}
 FORMATS = ["Americano", "Mexicano", "Тренировка", "Матчи", "Парные", "Король корта"]
 DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
+AVAIL_PERIODS = ("Утро", "День", "Вечер")
 INCLUDED_OPTIONS = ("Вода", "Мячи", "Снеки", "Фрукты")
 FIELDS = [
     ("photo", "Пришлите одну фотографию корта. Для черновика можно отправить «-»."),
@@ -174,13 +175,126 @@ class App(LiveRoundUI, CourtCatalogUI):
     def menu(self, uid):
         rows = [[("Ближайшие турниры", "events"), ("Мои регистрации", "mine")],
                 [("Моя очередь", "waiting"), ("Мой профиль", "profile")],
-                [("Мой Рейтинг 🏆", "ranking:all:0"), ("Мои результаты", "history:0")]]
+                [("Мой Рейтинг 🏆", "ranking:all:0"), ("Мои результаты", "history:0")],
+                [("Моё время 🎾", "avail"), ("Хочу сыграть", "interest")]]
         if (self.s.user(uid) or {}).get("level"):
             rows.append([("Никнейм", "nickname")])
         if uid in self.admins:
             rows.append([("Как считается рейтинг", "rating_rules")])
             rows.append([("Админка", "admin")])
         return self.send(uid, "🎾 <b>PADEL ESCAPE</b>\nВыберите действие:", kb(rows))
+
+    def private_panel(self, uid, text, rows, mid=None):
+        if mid:
+            return self.edit("editMessageText", chat_id=uid, message_id=mid, text=text,
+                             parse_mode="HTML", reply_markup=kb(rows))
+        return self.send(uid, text, kb(rows))
+
+    def availability_panel(self, uid, step="days", days=None, periods=None, mid=None):
+        if days is None:
+            days, periods = self.s.player_availability(uid)
+        if step == "days":
+            daily = [(("✓ " if days & (1 << i) else "") + name,
+                      f"avail:days:{days ^ (1 << i)}:{periods}") for i, name in enumerate(DAYS)]
+            rows = [daily[i:i+2] for i in range(0, 7, 2)]
+            rows.append([("Все дни", f"avail:days:127:{periods}")])
+            if days:
+                rows.append([("Далее →", f"avail:times:{days}:{periods}")])
+            if self.s.player_availability(uid)[0]:
+                rows.append([("Очистить расписание", "avail:clear:0:0")])
+            text = "<b>Моё время 🎾</b>\nОтметьте все дни, когда обычно можете играть. Время укажете на следующем шаге."
+        else:
+            rows = [[(("✓ " if periods & (1 << i) else "") + name,
+                      f"avail:times:{days}:{periods ^ (1 << i)}") for i, name in enumerate(AVAIL_PERIODS)]]
+            if days and periods:
+                rows.append([("Сохранить", f"avail:save:{days}:{periods}")])
+            rows.append([("← Дни недели", f"avail:days:{days}:{periods}")])
+            selected = ", ".join(name for i, name in enumerate(DAYS) if days & (1 << i))
+            text = ("<b>Моё время 🎾</b>\n" + esc(selected) +
+                    "\n\nВыберите один или несколько периодов для этих дней. Время по Дубаю:\n"
+                    "Утро 06:00–12:00 · День 12:00–17:00 · Вечер 17:00–00:00.")
+        rows.append([("В меню", "menu")])
+        return self.private_panel(uid, text, rows, mid)
+
+    def interest_days(self):
+        today = datetime.fromtimestamp(self.s.clock(), TZ).date()
+        return today, today + timedelta(days=1)
+
+    def interest_panel(self, uid, mid=None):
+        dates = [day.isoformat() for day in self.interest_days()]
+        selected = self.s.play_interest_dates(uid, dates)
+        rows = []
+        for label, day in zip(("Сегодня", "Завтра"), dates):
+            active = day in selected
+            rows.append([(f"{'✓ ' if active else ''}{label} · {day[8:10]}.{day[5:7]}",
+                          f"interest:set:{day}:{0 if active else 1}")])
+        rows.append([("В меню", "menu")])
+        text = ("<b>Хочу сыграть 🎾</b>\nМожно отметить оба дня по Дубаю. "
+                "Нажмите повторно, чтобы убрать отметку.\n"
+                "Запрос увидят только админы. Это не запись на турнир.")
+        return self.private_panel(uid, text, rows, mid)
+
+    def availability_admin(self, uid, parts, mid=None):
+        self.admin(uid)
+        tab = parts[1] if len(parts) > 1 else "week"
+        today, tomorrow = self.interest_days()
+        rows = [[("Неделя", "avadmin:week"), ("Сегодня", "avadmin:0:0"), ("Завтра", "avadmin:1:0")]]
+        if tab == "week":
+            total, summary = self.s.availability_summary()
+            lines = ["<b>Доступность игроков 🎾</b>", f"Заполнили расписание: {total}",
+                     "По Дубаю: утро / день / вечер", ""]
+            lines += [f"{day}: <b>{a} / {b} / {c}</b>" for day, (a,b,c) in zip(DAYS, summary)]
+        elif tab in ("0", "1"):
+            day = (today,tomorrow)[int(tab)]
+            count, page, pages, roster = self.s.play_interest_roster(day.isoformat(), int(parts[2]))
+            lines = [f"<b>Хотят сыграть · {day:%d.%m}</b>", f"Игроков: {count}"]
+            for player in roster:
+                name = esc(player["name"][:60])
+                username = esc((player["username"] or "")[:40])
+                lines.append(f"• {name}" + (f" · @{username}" if username else ""))
+            nav = []
+            if page:
+                nav.append(("←", f"avadmin:{tab}:{page-1}"))
+            if page+1 < pages:
+                nav.append(("→", f"avadmin:{tab}:{page+1}"))
+            if nav:
+                rows.append(nav)
+        else:
+            raise RuleError("Откройте статистику заново.")
+        rows.append([("В админку", "admin")])
+        return self.private_panel(uid, "\n".join(lines), rows, mid)
+
+    def availability_callback(self, uid, parts, mid):
+        action = parts[0]
+        if action == "avadmin":
+            return self.availability_admin(uid, parts, mid)
+        if action == "interest":
+            if len(parts) > 1:
+                _, op, day, value = parts
+                dates = {d.isoformat(): d for d in self.interest_days()}
+                if op != "set" or value not in ("0","1"):
+                    raise RuleError("Откройте запрос заново.")
+                if day not in dates:
+                    return self.interest_panel(uid, mid)
+                expires = datetime.combine(dates[day] + timedelta(days=1), datetime.min.time(), TZ)
+                if not self.s.user(uid).get("private_started"):
+                    raise RuleError("Нажмите /start в личке бота.")
+                self.s.set_play_interest(uid, day, value == "1", min(dates), self.admins, expires.timestamp(),
+                                         kb([[("Кто хочет сыграть", "avadmin:week")]]))
+            return self.interest_panel(uid, mid)
+        if len(parts) == 1:
+            return self.availability_panel(uid, mid=mid)
+        _, step, d, p = parts
+        days, periods = int(d), int(p)
+        if not (0 <= days <= 127 and 0 <= periods <= 7):
+            raise RuleError("Откройте расписание заново.")
+        if step in ("days", "times"):
+            return self.availability_panel(uid, step, days, periods, mid)
+        if step not in ("save", "clear") or step == "save" and not (days and periods):
+            raise RuleError("Выберите дни и периоды.")
+        self.s.save_player_availability(uid, days if step == "save" else 0, periods if step == "save" else 0)
+        result = "Расписание сохранено." if step == "save" else "Расписание очищено."
+        return self.private_panel(uid, result, [[("Моё время 🎾", "avail"), ("В меню", "menu")]], mid)
 
     def public_roster(self, eid):
         return self.s.entries(eid) + [
@@ -429,6 +543,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             [("Завершённые / результаты", "completed_events")],
             [("Копировать турнир", "copy_events")],
             [("Участники", "users:0"), ("Задачи", "tasks")],
+            [("Доступность и запросы 🎾", "avadmin:week")],
             [("Рассылка", "broadcast"), ("Закреп регистрации", "registration_post")],
             [("Настройки", "settings"), ("Как считается рейтинг", "rating_rules")],
         ]))
@@ -1175,7 +1290,8 @@ class App(LiveRoundUI, CourtCatalogUI):
                     and "Выберите свой уровень игры" in body):
                 mid = message.get("message_id")
         text = ("🎾 <b>PADEL ESCAPE</b>\nВыберите свой уровень игры один раз в личном чате. "
-                "Там же находятся турниры, ваши записи и профиль.\n"
+                "Там же находятся турниры, ваши записи и профиль.\\n"
+                "Хотите сыграть сегодня или завтра? Откройте бота и нажмите «Хочу сыграть».\\n"
                 "Запись на конкретный турнир — кнопками под его карточкой. "
                 "Ответ на нажатие виден только вам.")
         if mid:
@@ -1288,6 +1404,12 @@ class App(LiveRoundUI, CourtCatalogUI):
         if cmd == "/admin":
             self.pause_wizard(uid)
             self.admin_menu(uid)
+            return
+        if cmd == "/availability":
+            self.availability_panel(uid)
+            return
+        if cmd == "/play":
+            self.interest_panel(uid)
             return
         if cmd in ("/tournaments", "/my"):
             self.event_list(uid, "events" if cmd == "/tournaments" else "mine")
@@ -1543,6 +1665,13 @@ class App(LiveRoundUI, CourtCatalogUI):
             return
         if not private:
             self.group_callback(q, parts)
+            return
+        if action in ("avail", "interest", "avadmin"):
+            if action == "avadmin":
+                self.admin(uid)
+            self.s.touch_user(q["from"], True)
+            self.api.call("answerCallbackQuery", callback_query_id=q["id"])
+            self.availability_callback(uid, parts, q["message"].get("message_id"))
             return
         if action == "ranking":
             self.api.call("answerCallbackQuery", callback_query_id=q["id"])
@@ -2049,7 +2178,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             return
         self.clean_stale_level_tags()
         for n in self.s.due_notifications():
-            if ((n["kind"] == "payment_expiry" and n["user_id"] not in self.admins)
+            if ((n["kind"] in ("payment_expiry", "play_interest") and n["user_id"] not in self.admins)
                     or not self.s.notification_valid(n)):
                 self.s.notification_result(n, "cancelled")
                 continue
@@ -2118,6 +2247,8 @@ def configure_private_commands(api):
         {"command": "admin", "description": "Админка"},
         {"command": "id", "description": "Мой Telegram ID"},
         {"command": "cancel", "description": "Отменить текущий ввод"},
+        {"command": "availability", "description": "Моё время 🎾"},
+        {"command": "play", "description": "Хочу сыграть сегодня или завтра"},
     ])
     # Remove the old global command list that appeared in group chats.
     api.call("deleteMyCommands", scope={"type": "default"})
