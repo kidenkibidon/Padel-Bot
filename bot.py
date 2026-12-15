@@ -1150,6 +1150,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                                          [{"text": "Выбрать уровень игры", "url": f"https://t.me/{self.username}?start=register"}],
                                          [{"text": "Мой Рейтинг 🏆", "callback_data": "ranking:all:0"}]]}
         key = f"registration_post:{chat}"
+        pending = f"registration_pin_pending:{chat}"
         mid = self.s.get_setting(key)
         if not mid:
             # Recover only our own visible registration pin after a stateless restart.
@@ -1172,13 +1173,18 @@ class App(LiveRoundUI, CourtCatalogUI):
                     raise
             else:
                 self.s.setting(key, mid)
+                if allow_create and self.s.get_setting(pending) == mid:
+                    self.api.call("pinChatMessage", chat_id=chat, message_id=mid, disable_notification=True)
+                    self.s.setting(pending, None)
                 return
         if not allow_create:
             return
         m = self.send(chat, text, keyboard)
         mid = m["message_id"]
         self.s.setting(key, mid)
+        self.s.setting(pending, mid)
         self.api.call("pinChatMessage", chat_id=chat, message_id=mid, disable_notification=True)
+        self.s.setting(pending, None)
 
     def welcome(self, chat, user, stamp):
         bound = self.s.get_setting("group_id", self.group)
