@@ -725,17 +725,17 @@ class DomainTests(unittest.TestCase):
         self.assertIn("+0.10", saved)
         self.assertNotIn("+0.10", preview)
 
-    def test_rating_migration_populates_existing_result_history(self):
+    def test_startup_keeps_ratings_and_history_without_algorithm_marker(self):
         for uid in (1,2):
             self.s.join(self.eid, uid, "go")
         self.s.save_results(999, self.eid, {1:1,2:2}, [1,2], {})
         with self.s.db() as c:
-            c.execute("DELETE FROM player_ratings")
-            c.execute("DELETE FROM rating_history")
             c.execute("DELETE FROM settings WHERE key='rating_algorithm'")
+        before = self.s.event_rating_changes(self.eid)
+        profiles = {uid:self.s.rating_profile(uid) for uid in (1,2)}
         restored = Store(self.path, lambda: self.now)
-        self.assertAlmostEqual(restored.rating_profile(1)["rating"], 2.85)
-        self.assertEqual(len(restored.event_rating_changes(self.eid)), 2)
+        self.assertEqual(restored.event_rating_changes(self.eid), before)
+        self.assertEqual({uid:restored.rating_profile(uid) for uid in (1,2)}, profiles)
 
     def test_level_start_midpoints_and_registration_cannot_reset_seed(self):
         mapping = {"D":1.5,"D+":2.25,"C":2.75,"C+":3.25,"B-":4.00,"B":4.50,"B+":5.25,"A":6.5}
@@ -775,7 +775,8 @@ class DomainTests(unittest.TestCase):
             c.execute("UPDATE users SET rating_seed=NULL WHERE id=2")
             c.execute("INSERT OR REPLACE INTO settings VALUES('rating_algorithm',?)", (json.dumps("community-v1"),))
         migrated = Store(self.path, lambda: self.now)
-        self.assertEqual(migrated.rating_profile(2)["rating"], 2.75)
+        self.assertTrue(migrated.rating_profile(2)["seed_pending"])
+        self.assertEqual(migrated.rating_profile(2)["rating"], 2.0)
         self.assertTrue(migrated.rating_profile(1)["seed_pending"])
         self.assertEqual(migrated.user(1)["level"], "C-")
         migrated.set_level(999, 1, "C")
@@ -809,24 +810,22 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(migrated.rating_profile(101)["rating"], 5.25)
         self.assertEqual(Store(path, lambda: self.now).rating_profile(101)["rating"], 5.25)
 
-    def test_previous_b_baseline_migrates_and_replays_results_once(self):
-        self.s.set_level(999, 1, "B")
-        self.s.set_level(999, 2, "B-")
+    def test_older_b_seeds_and_rating_history_unchanged_on_restart(self):
+        with self.s.db() as c:
+            # These were the old main starting values and a shared legacy baseline.
+            c.execute("UPDATE users SET level='B',rating_seed=4.0 WHERE id=1")
+            c.execute("UPDATE users SET level='B-',rating_seed=4.5 WHERE id=2")
+            c.execute("UPDATE users SET level='B',rating_seed=4.25 WHERE id=3")
+            c.execute("INSERT OR REPLACE INTO settings VALUES('rating_algorithm',?)", (json.dumps("community-v3-b-seeds"),))
         for uid in (1,2):
             self.s.join(self.eid, uid, "go", force=True, actor=999)
         self.s.save_results(999, self.eid, {1:1,2:2}, [1,2], {})
-        with self.s.db() as c:
-            c.execute("UPDATE users SET rating_seed=4.25 WHERE id IN (1,2)")
-            c.execute("INSERT OR REPLACE INTO settings VALUES('rating_algorithm',?)", (json.dumps("community-v2-level-seeds"),))
-        migrated = Store(self.path, lambda: self.now)
-        history = migrated.event_rating_changes(self.eid)
-        self.assertEqual(history[1]["before_rating"], 4.5)
-        self.assertEqual(history[2]["before_rating"], 4.0)
-        first = migrated.rating_profile(1)["rating"]
-        self.assertGreater(first, 4.1)
+        history = self.s.event_rating_changes(self.eid)
+        profiles = {uid:self.s.rating_profile(uid) for uid in (1,2,3)}
         restarted = Store(self.path, lambda: self.now)
-        self.assertEqual(restarted.rating_profile(1)["rating"], first)
-        self.assertEqual(restarted.rating_profile(1)["rated_events"], 1)
+        self.assertEqual(restarted.event_rating_changes(self.eid), history)
+        self.assertEqual({uid:restarted.rating_profile(uid) for uid in (1,2,3)}, profiles)
+        self.assertEqual([restarted.user(uid)["rating_seed"] for uid in (1,2,3)], [4.0,4.5,4.25])
 
     def test_letter_thresholds_gaps_and_display_rounding(self):
         cases = [(0,"D"),(1.99,"D"),(2.0,"D+"),(2.49,"D+"),(2.5,"C"),

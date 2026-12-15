@@ -98,8 +98,10 @@ class Store(NotificationRules):
             columns = {r[1] for r in c.execute("PRAGMA table_info(users)")}
             if "rating_seed" not in columns:
                 c.execute("ALTER TABLE users ADD COLUMN rating_seed REAL")
-            for level, value in LEVEL_START_RATINGS.items():
-                c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed IS NULL", (value, level))
+                # Initialize genuinely old schemas only. A deploy must not re-seed
+                # players in an existing rating database or replay saved results.
+                for level, value in LEVEL_START_RATINGS.items():
+                    c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed IS NULL", (value, level))
         with self.db() as c:
             columns = {r[1] for r in c.execute("PRAGMA table_info(courts)")}
             if "active" not in columns:
@@ -113,17 +115,6 @@ class Store(NotificationRules):
                 c.execute("UPDATE outbox SET state='cancelled' WHERE kind IN ('offer','reminder') AND state='pending'")
                 c.execute("DELETE FROM settings WHERE key='offer_minutes'")
                 c.execute("INSERT OR REPLACE INTO settings VALUES('queue_algorithm',?)", (json.dumps('vacancy-v1'),))
-        previous_algorithm = self.get_setting('rating_algorithm')
-        if previous_algorithm != 'community-v4-b-order':
-            with self.db() as c:
-                if previous_algorithm == 'community-v3-b-seeds':
-                    # Swap original seeds once, regardless of later admin letter edits.
-                    c.execute("UPDATE users SET rating_seed=CASE rating_seed WHEN 4.0 THEN 4.5 WHEN 4.5 THEN 4.0 ELSE rating_seed END WHERE rating_seed IN (4.0,4.5)")
-                for level in ('B','B-'):
-                    c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed=4.25", (LEVEL_START_RATINGS[level],level))
-                self._rebuild_ratings(c)
-                c.execute("UPDATE events SET dirty=1 WHERE status NOT IN ('draft','trash')")
-                c.execute("INSERT OR REPLACE INTO settings VALUES('rating_algorithm',?)", (json.dumps('community-v4-b-order'),))
 
     @contextmanager
     def db(self):

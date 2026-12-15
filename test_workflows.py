@@ -243,7 +243,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(c.execute('SELECT group_at FROM activity WHERE user_id=1').fetchone()[0],self.now)
             self.assertIsNone(c.execute('SELECT group_at FROM activity WHERE user_id=2').fetchone())
 
-    def test_old_offers_migrate_without_reserving_and_b_order_replays_once(self):
+    def test_old_offers_migrate_without_reserving_and_keep_existing_seeds(self):
         self.s.set_level(999,1,'B');self.s.set_level(999,2,'B-')
         with self.s.db() as c:
             c.execute("UPDATE users SET rating_seed=4.0 WHERE id=1")
@@ -254,9 +254,9 @@ class WorkflowTests(unittest.TestCase):
             c.execute("INSERT INTO entries(event_id,user_id,status,joined_at,ready_at,offer_until) VALUES(?,5,'offered',?,?,?)",(self.eid,self.now,self.now,self.now+1800))
         restored=Store(self.path,lambda:self.now)
         self.assertEqual(restored.entry(self.eid,5)['status'],'ready')
-        self.assertEqual(restored.user(1)['rating_seed'],4.5)
-        self.assertEqual(restored.user(2)['rating_seed'],4.0)
-        self.assertEqual(Store(self.path,lambda:self.now).user(1)['rating_seed'],4.5)
+        self.assertEqual(restored.user(1)['rating_seed'],4.0)
+        self.assertEqual(restored.user(2)['rating_seed'],4.5)
+        self.assertEqual(Store(self.path,lambda:self.now).user(1)['rating_seed'],4.0)
         self.assertEqual(level_for_rating(4.0),'B-')
         self.assertEqual(level_for_rating(4.5),'B')
 
