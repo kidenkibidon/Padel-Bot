@@ -49,7 +49,7 @@ class CourtCatalogTests(unittest.TestCase):
                 return {b["text"]:b["callback_data"] for row in payload["reply_markup"]["inline_keyboard"] for b in row}
         self.fail("No keyboard was sent")
 
-    def add_court(self):
+    def add_court(self, payment=None):
         self.message("/admin")
         self.assertNotIn("Создать турнир", self.buttons())
         self.click(self.buttons()["Корты"])
@@ -58,6 +58,10 @@ class CourtCatalogTests(unittest.TestCase):
         self.message("Atlas  Padel")
         self.message(photo=[{"file_id":"incoming", "width":640,"height":1100}])
         self.message(location={"latitude":25.173,"longitude":55.249})
+        if payment:
+            self.message(payment)
+        else:
+            self.click(self.buttons()["Без ссылки"])
         save = self.buttons()["Сохранить корт"]
         self.click(save)
         self.click(save)
@@ -90,6 +94,7 @@ class CourtCatalogTests(unittest.TestCase):
         self.click(self.buttons()["Оставить как есть"])
         self.click(self.buttons()["Оставить как есть"])
         self.message("https://maps.example/other-court")
+        self.click(self.buttons()["Без ссылки"])
         self.click(self.buttons()["Сохранить корт"])
         self.assertEqual(self.s.court(court["id"])["location"], "https://maps.example/other-court")
         self.assertEqual(self.s.event(eid)["location"], court["location"])
@@ -108,6 +113,23 @@ class CourtCatalogTests(unittest.TestCase):
         s = self.s.session(999)
         self.assertEqual(FIELDS[s["index"]][0], "photo")
         self.assertIsNone(self.s.event(s["eid"])["photo"])
+
+    def test_reusable_payment_link_can_be_removed_without_changing_existing_draft(self):
+        url = "https://checkout.example/court?a=1&b=2"
+        court = self.add_court(url)
+        self.assertEqual(court["payment_url"], url)
+        self.click(f"court_use:{court['id']}")
+        eid = self.s.session(999)["eid"]
+        self.assertEqual(self.s.event(eid)["payment_url"], url)
+        self.click(f"court_edit:{court['id']}")
+        for _ in range(3):
+            self.click(self.buttons()["Оставить как есть"])
+        self.message("http://invalid.example/pay")
+        self.assertEqual(self.s.session(999)["index"], 3)
+        self.click(self.buttons()["Удалить ссылку"])
+        self.click(self.buttons()["Сохранить корт"])
+        self.assertEqual(self.s.court(court["id"])["payment_url"], "")
+        self.assertEqual(self.s.event(eid)["payment_url"], url)
 
     def test_photo_transport_uses_private_multipart(self):
         api = Telegram("dummy-test-token")
