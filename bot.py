@@ -19,6 +19,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scoring import validate_scores
+from round_admin import LiveRoundUI
 from core import LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
 
 LOG = logging.getLogger("padel")
@@ -98,7 +99,7 @@ class Telegram:
                          link_preview_options={"is_disabled": True}, **({"reply_markup": keyboard} if keyboard else {}), **extra)
 
 
-class App:
+class App(LiveRoundUI):
     def __init__(self, store, api, owner, admins=(), group=None, username=None, levels=None):
         self.s, self.api, self.owner = store, api, owner
         self.admins = set(admins) | {owner}
@@ -336,6 +337,7 @@ class App:
             self.send(uid, self.results_text(eid, places), kb([
                 [(label, f"complete:{eid}")],
                 [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
+                *([[("Раунды и счёт", f"lr_hub:{eid}")]] if self.live_format(e) else []),
                 [("Срок оплаты", f"pay_setup:{eid}"), ("Завершённые турниры", "completed_events")],
                 *([] if places else [[("Внести пропущенного игрока", f"add:{eid}")]])]))
             return
@@ -354,6 +356,7 @@ class App:
                       [("Предпросмотр", f"preview:{eid}"), ("Редактировать", f"edit:{eid}")],
                       [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
                       [("Опубликовать", f"publish:{eid}"), ("Закрыть запись", f"close:{eid}")],
+                      *([[("Раунды и счёт", f"lr_hub:{eid}")]] if self.live_format(e) and e["status"] in ("published", "closed") else []),
                       [("Завершить", f"complete:{eid}"), ("Отменить турнир", f"cancel_event:{eid}")],
                       [("Рассылка игрокам", f"broadcast_event:{eid}"), ("Закрепить", f"pin:{eid}")],
                       [("Добавить игрока", f"add:{eid}")],
@@ -1082,7 +1085,9 @@ class App:
             self.level_prompt(uid)
             return
         self.admin(uid)
-        if kind == "results" and session.get("score_input"):
+        if kind == "live_round":
+            self.live_message(uid, session, text)
+        elif kind == "results" and session.get("score_input"):
             mode = session["score_input"]
             participants = session["participants"]
             try:
@@ -1364,7 +1369,9 @@ class App:
     def admin_callback(self, uid, p):
         self.admin(uid)
         a = p[0]
-        if a == "admin":
+        if a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final"):
+            self.live_callback(uid, p)
+        elif a == "admin":
             self.admin_menu(uid)
         elif a in ("admin_events", "drafts", "trash", "copy_events", "completed_events"):
             self.event_list(uid, a)

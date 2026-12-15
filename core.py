@@ -4,7 +4,7 @@ import sqlite3
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from scoring import changes_v1, changes_v2, validate_scores
 
 
@@ -42,7 +42,10 @@ from scheduling import NotificationRules
 from organizer_ops import OrganizerOps
 
 
-class Store(NotificationRules, OrganizerOps):
+from live_rounds import LiveRounds
+
+
+class Store(NotificationRules, OrganizerOps, LiveRounds):
     def __init__(self, path, clock=time.time):
         self.path, self.clock = str(path), clock
         with self.db() as c:
@@ -114,6 +117,7 @@ class Store(NotificationRules, OrganizerOps):
                 c.execute("INSERT OR REPLACE INTO settings VALUES('waitlist_algorithm',?)", (json.dumps('vacancy-no-reserve-v1'),))
 
         self.init_ops()
+        self.init_live_rounds()
 
     @contextmanager
     def db(self):
@@ -179,7 +183,10 @@ class Store(NotificationRules, OrganizerOps):
             return c.execute("""
                 SELECT count(*) FROM entries en
                 JOIN events e ON e.id=en.event_id
-                WHERE en.user_id=? AND en.status='confirmed' AND e.status='completed'
+                WHERE en.user_id=? AND e.status='completed'
+                AND ((en.status='confirmed' AND NOT EXISTS (SELECT 1 FROM live_round_state ls
+                                  WHERE ls.event_id=e.id AND ls.finalized_revision IS NOT NULL))
+                     OR EXISTS (SELECT 1 FROM event_results r WHERE r.event_id=e.id AND r.user_id=en.user_id))
             """, (uid,)).fetchone()[0]
 
     def register(self, uid, name, level):
@@ -335,19 +342,21 @@ class Store(NotificationRules, OrganizerOps):
             return {r["user_id"]: r["place"] for r in c.execute(
                 "SELECT user_id,place FROM event_results WHERE event_id=? ORDER BY place,user_id", (eid,))}
 
-    def save_results(self, actor, eid, places, participants, previous, scoring=None, previous_scoring=...):
+    def save_results(self, actor, eid, places, participants, previous, scoring=None, previous_scoring=..., *, _live=None, _db=None):
         """Save the full standings and completion atomically; reject concurrent edits."""
-        with self.db() as c:
+        with (self.db() if _db is None else nullcontext(_db)) as c:
             e = self._event(c, eid)
             if e["status"] not in ("published", "closed", "completed"):
                 raise RuleError("Результаты доступны только для проведённого турнира.")
+            if _live is None and c.execute("SELECT 1 FROM live_tournament_rounds WHERE event_id=? LIMIT 1", (eid,)).fetchone():
+                raise RuleError("Для турнира уже записаны раунды. Сохраните итоги в разделе раундов.")
             current = {r[0] for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status='confirmed'", (eid,))}
             if current != set(participants):
                 raise RuleError("Состав изменился. Откройте ввод результатов заново.")
             saved = {r[0]:r[1] for r in c.execute("SELECT user_id,place FROM event_results WHERE event_id=?", (eid,))}
             if saved != previous:
                 raise RuleError("Другой администратор уже изменил результаты. Откройте их заново.")
-            if set(places) != current or any(type(v) is not int or not 1 <= v <= len(current) for v in places.values()):
+            if _live is None and (set(places) != current or any(type(v) is not int or not 1 <= v <= len(current) for v in places.values())):
                 raise RuleError("Укажите место каждого игрока: от 1 до числа участников.")
             score_key = f"event_scoring:{eid}"
             saved_meta = c.execute("SELECT value FROM settings WHERE key=?", (score_key,)).fetchone()
@@ -355,7 +364,11 @@ class Store(NotificationRules, OrganizerOps):
             if previous_scoring is not ... and previous_scoring != old_scoring:
                 raise RuleError("Другой администратор уже изменил счёт. Откройте результаты заново.")
             new_scoring = old_scoring
-            if scoring is not None:
+            if _live is not None:
+                new_scoring = {"version": 2, **_live}
+            elif old_scoring and "guests" in old_scoring:
+                raise RuleError("Этот турнир ведётся раундами. Правьте итоги через раунды.")
+            elif scoring is not None:
                 if saved and not saved_meta:
                     raise RuleError("Сохранённые результаты пересчитываются по прежней формуле.")
                 try:
@@ -434,16 +447,17 @@ class Store(NotificationRules, OrganizerOps):
                 if config["version"] == 1:
                     changes = changes_v1(before, counts, config["mode"], config["rows"])
                 elif config["version"] == 2:
-                    changes = changes_v2(before, counts, places, config["mode"], config["rows"])
+                    changes = changes_v2({**before, **config.get("guests", {})}, counts, places, config["mode"], config["rows"])
                 else:
                     raise RuleError("Неизвестная версия рейтинга.")
             else:
                 changes = self.rating_changes(before, places)
+            played_count = len(places) + len({x for row in config["rows"] for x in row[:4] if isinstance(x, str)}) if meta and "guests" in config else len(places)
             for uid in places:
                 after = before[uid] + changes[uid]
                 ratings[uid] = after
-                counts[uid] = counts.get(uid, 0) + (1 if len(places) >= 2 else 0)
-                wins[uid] = wins.get(uid, 0) + (1 if places[uid] == 1 and len(places) >= 2 else 0)
+                counts[uid] = counts.get(uid, 0) + (1 if played_count >= 2 else 0)
+                wins[uid] = wins.get(uid, 0) + (1 if places[uid] == 1 and played_count >= 2 else 0)
                 c.execute("INSERT INTO rating_history VALUES(?,?,?,?,?)",
                           (event["id"], uid, before[uid], after, changes[uid]))
         c.executemany("INSERT INTO player_ratings VALUES(?,?,?,?)",
@@ -484,7 +498,9 @@ class Store(NotificationRules, OrganizerOps):
     @staticmethod
     def _history_rows(c, uid, eid=None, limit=5, offset=0):
         sql = """SELECT h.*,r.place,e.data,
-                 (SELECT count(*) FROM event_results p WHERE p.event_id=e.id) AS participants
+                 COALESCE((SELECT json_extract(keyval.value, '$.participant_count') FROM settings keyval
+                           WHERE keyval.key='event_scoring:' || e.id),
+                          (SELECT count(*) FROM event_results p WHERE p.event_id=e.id)) AS participants
                  FROM rating_history h JOIN events e ON e.id=h.event_id
                  JOIN event_results r ON r.event_id=h.event_id AND r.user_id=h.user_id
                  WHERE h.user_id=? AND e.status='completed'"""
