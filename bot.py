@@ -1357,7 +1357,6 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.admin_event(uid, int(ref[2:]))
             self.s.session(uid, clear=True)
         elif kind == "add":
-            import secrets
             target = self.s.player_by_ref(text)
             if target is None:
                 raise RuleError("Код игрока не найден. Игрок может скопировать код из «Мой рейтинг» в личном чате.")
