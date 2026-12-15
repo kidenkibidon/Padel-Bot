@@ -973,6 +973,20 @@ class DomainTests(unittest.TestCase):
         self.assertTrue(any(m=="editMessageText" and p["chat_id"]==-123 for m,p in self.api.calls))
         self.assertEqual(self.s.user(1)["level"], "C")
 
+    def test_bind_retries_failed_pin_without_reposting(self):
+        original = self.api.call
+        def permissions_missing(method, **kwargs):
+            if method == "pinChatMessage":
+                raise APIError(400, "not enough rights")
+            return original(method, **kwargs)
+        self.api.call = permissions_missing
+        with self.assertRaises(APIError):
+            self.app.registration_post(-123)
+        self.api.call = original
+        self.app.registration_post(-123)
+        self.assertEqual(sum(m=="sendMessage" for m,p in self.api.calls),1)
+        self.assertEqual(sum(m=="pinChatMessage" for m,p in self.api.calls),1)
+
     def test_startup_updates_our_existing_pin_but_never_posts_a_new_one(self):
         self.app.registration_post(-123, allow_create=False)
         self.assertFalse(any(m in ("sendMessage","pinChatMessage") for m,p in self.api.calls))
