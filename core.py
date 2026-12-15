@@ -84,6 +84,11 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
               event_id INTEGER NOT NULL REFERENCES events(id),
               user_id INTEGER NOT NULL REFERENCES users(id), place INTEGER NOT NULL CHECK(place>0),
               PRIMARY KEY(event_id,user_id));
+            CREATE TABLE IF NOT EXISTS player_level_checks(
+              user_id INTEGER PRIMARY KEY REFERENCES users(id), level TEXT NOT NULL, actor INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS player_rating_adjustments(
+              id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),
+              effective_at REAL NOT NULL,rating REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS player_ratings(
               user_id INTEGER PRIMARY KEY REFERENCES users(id), rating REAL NOT NULL,
               rated_events INTEGER NOT NULL, wins INTEGER NOT NULL);
@@ -235,6 +240,71 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             self._rebuild_ratings(c)
             c.execute("UPDATE events SET dirty=1 WHERE id IN (SELECT event_id FROM entries WHERE user_id=?)", (uid,))
             self.audit(c, actor, "level", [uid, level])
+
+    def verified_level_ids(self):
+        with self.db() as c:
+            return {row[0] for row in c.execute("SELECT user_id FROM player_level_checks")}
+
+    def verify_player_level(self, actor, uid, level, verified):
+        with self.db() as c:
+            u = c.execute("SELECT level FROM users WHERE id=?", (uid,)).fetchone()
+            if not u or not u[0] or self._effective_level(c, uid, u[0]) != level:
+                raise RuleError("Уровень игрока изменился. Откройте карточку заново.")
+            if verified:
+                c.execute("INSERT OR REPLACE INTO player_level_checks VALUES(?,?,?)", (uid, level, actor))
+            else:
+                c.execute("DELETE FROM player_level_checks WHERE user_id=?", (uid,))
+            self.audit(c, actor, "verify_player_level", [uid, level, verified])
+
+    def change_player_level(self, actor, uid, level, token):
+        if level not in LEVEL_START_RATINGS:
+            raise RuleError("Выберите актуальный уровень.")
+        with self.db() as c:
+            u = c.execute("SELECT level FROM users WHERE id=?", (uid,)).fetchone()
+            if not u or not u[0]:
+                raise RuleError("Игрок не зарегистрирован.")
+            before = self._effective_level(c, uid, u[0])
+            if before == level:
+                return before, False
+            number = LEVEL_START_RATINGS[level]
+            has_history = c.execute("SELECT 1 FROM event_results WHERE user_id=? LIMIT 1", (uid,)).fetchone()
+            if has_history:
+                # Place the correction after all already recorded games. Their
+                # history stays intact, and later games start from this value.
+                last = c.execute("""SELECT max(CAST(json_extract(e.data,'$.start') AS REAL))
+                      FROM events e WHERE e.status='completed'
+                      AND EXISTS (SELECT 1 FROM event_results r WHERE r.event_id=e.id)""").fetchone()[0]
+                effective = max(self.clock(), (last or 0) + 0.000001)
+                c.execute("INSERT INTO player_rating_adjustments(user_id,effective_at,rating) VALUES(?,?,?)",
+                          (uid,effective,number))
+                c.execute("UPDATE player_ratings SET rating=? WHERE user_id=?", (number,uid))
+                c.execute("UPDATE users SET level=? WHERE id=?", (level,uid))
+            else:
+                c.execute("UPDATE users SET level=?,rating_seed=? WHERE id=?", (level,number,uid))
+            c.execute("DELETE FROM player_level_checks WHERE user_id=?", (uid,))
+            c.execute("UPDATE events SET dirty=1 WHERE status IN ('published','closed') AND id IN (SELECT event_id FROM entries WHERE user_id=?)", (uid,))
+            c.execute("UPDATE outbox SET state='cancelled' WHERE user_id=? AND kind='level_notice' AND state='pending'", (uid,))
+            c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (f"pending_level_notice:{uid}",json.dumps([token,before,level,actor])))
+            self.audit(c,actor,"manual_player_level",[uid,before,level,number])
+            return before, True
+
+    def decide_level_notice(self, actor, uid, token, notify):
+        with self.db() as c:
+            key = f"pending_level_notice:{uid}"
+            record = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            pending = json.loads(record[0]) if record else None
+            if not pending or pending[0] != token or pending[3] != actor:
+                raise RuleError("Решение уже принято или уровень снова изменился.")
+            u = c.execute("SELECT level,private_started FROM users WHERE id=?", (uid,)).fetchone()
+            if notify and (not u or not u["private_started"] or self._effective_level(c,uid,u["level"]) != pending[2]):
+                raise RuleError("Не могу отправить: игрок не начал личный чат с ботом или уровень уже изменился.")
+            if notify:
+                self.enqueue(c, f"level_notice:{uid}:{token}", uid,
+                             f"Администратор изменил ваш уровень: {pending[1]} → {pending[2]}.",
+                             "level_notice", expires=self.clock()+86400,
+                             keyboard={"inline_keyboard":[[{"text":"Мой профиль","callback_data":"profile"}]]})
+            c.execute("DELETE FROM settings WHERE key=?", (key,))
+            self.audit(c,actor,"level_notice_decision",[uid,notify])
 
     def audit(self, c, actor, action, detail):
         c.execute("INSERT INTO audit(ts,actor,action,detail) VALUES(?,?,?,?)",
@@ -496,7 +566,12 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         seeds = {r[0]:r[1] for r in c.execute("SELECT id,rating_seed FROM users WHERE rating_seed IS NOT NULL")}
         events = [self._event(c, r[0]) for r in c.execute(
             "SELECT DISTINCT e.id FROM events e JOIN event_results r ON r.event_id=e.id WHERE e.status='completed'").fetchall()]
+        adjustments = iter(c.execute("SELECT user_id,effective_at,rating FROM player_rating_adjustments ORDER BY effective_at,id").fetchall())
+        next_adjustment = next(adjustments, None)
         for event in sorted(events, key=lambda e: (e["start"], e["id"])):
+            while next_adjustment is not None and next_adjustment["effective_at"] <= event["start"]:
+                ratings[next_adjustment["user_id"]] = next_adjustment["rating"]
+                next_adjustment = next(adjustments, None)
             places = {r[0]:r[1] for r in c.execute(
                 "SELECT user_id,place FROM event_results WHERE event_id=? ORDER BY user_id", (event["id"],))}
             before = {uid: ratings.get(uid, seeds.get(uid, 2.0)) for uid in places}
@@ -519,8 +594,15 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 wins[uid] = wins.get(uid, 0) + (1 if places[uid] == 1 and played_count >= 2 else 0)
                 c.execute("INSERT INTO rating_history VALUES(?,?,?,?,?)",
                           (event["id"], uid, before[uid], after, changes[uid]))
+        while next_adjustment is not None:
+            ratings[next_adjustment["user_id"]] = next_adjustment["rating"]
+            next_adjustment = next(adjustments, None)
         c.executemany("INSERT INTO player_ratings VALUES(?,?,?,?)",
-                      [(uid,value,counts[uid],wins[uid]) for uid,value in ratings.items()])
+                      [(uid,value,counts[uid],wins[uid]) for uid,value in ratings.items() if uid in counts])
+        for row in c.execute("""SELECT v.user_id,v.level,u.level AS declared FROM player_level_checks v
+                                 JOIN users u ON u.id=v.user_id""").fetchall():
+            if self._effective_level(c,row["user_id"],row["declared"]) != row["level"]:
+                c.execute("DELETE FROM player_level_checks WHERE user_id=?", (row["user_id"],))
 
         c.execute("UPDATE events SET dirty=1 WHERE status IN ('published','closed')")
 
@@ -809,6 +891,10 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 return bool(c.execute("""SELECT 1 FROM entries WHERE event_id=? AND user_id=?
                                          AND status='confirmed' AND paid=0 AND joined_at=?""",
                                       (n["event_id"], n["user_id"], float(n["dedupe"].rsplit(":", 1)[1]))).fetchone())
+        if n["kind"] == "level_notice":
+            profile = self.user(n["user_id"])
+            expected_level = n["text"].rsplit("→",1)[-1].strip().rstrip(".")
+            return bool(profile and profile["private_started"] and profile["level"] == expected_level)
         if n["kind"] == "personal_result":
             revision = self.get_setting(f"result_notice_revision:{n['event_id']}")
             if revision != n["revision"]:
