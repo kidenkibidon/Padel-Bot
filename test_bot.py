@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from core import RuleError, Store, level_for_rating
-from bot import App, APIError, FIELDS, telegram_length
+from bot import App, APIError, FIELDS, telegram_length, configure_private_commands
 
 
 class FakeAPI:
@@ -948,40 +948,58 @@ class DomainTests(unittest.TestCase):
         for part in ("Дата и время", "Корт", "Локация", "New court", "→"):
             self.assertIn(part, notices[0]["text"])
 
-    def test_welcome_plain_name_dedupes_and_no_repeat_rating(self):
-        user = {"id": 100, "first_name": "<Iegor>", "username": "secret_name"}
-        self.app.welcome(-123, user, self.now)
-        self.app.welcome(-123, user, self.now)
-        self.assertEqual(len(self.api.calls), 1)
-        text = self.api.calls[0][1]["text"]
-        self.assertIn("&lt;Iegor&gt;, добро пожаловать", text)
-        self.assertNotIn("secret_name", text)
-        self.assertNotIn("tg://", text)
-        self.assertTrue(self.api.calls[0][1]["reply_markup"])
+    def test_group_joins_are_silent_and_preserve_existing_level(self):
+        user = {"id":100, "first_name":"<Iegor>", "username":"secret_name"}
+        self.app.handle({"chat_member":{"chat":{"id":-123},"date":self.now,
+            "old_chat_member":{"status":"left","user":user},
+            "new_chat_member":{"status":"member","user":user}}})
         self.s.register(100, "", "C")
-        self.app.welcome(-123, user, self.now+100)
-        self.assertIsNone(self.api.calls[-1][1]["reply_markup"])
+        self.app.handle({"message":{"from":{"id":999},"chat":{"id":-123,"type":"supergroup"},
+            "new_chat_members":[user],"date":self.now}})
         self.assertEqual(self.s.user(100)["level"], "C")
-        self.app.welcome(-999, user, self.now+200)
-        self.assertEqual(len(self.api.calls), 2)
+        self.assertFalse(any(m == "sendMessage" for m,p in self.api.calls))
+        self.app.welcome(-999, {"id":101,"first_name":"Elsewhere"}, self.now)
+        self.assertIsNone(self.s.user(101))
 
-    def test_chat_member_and_service_join_welcome_only_once(self):
-        user = {"id": 100, "first_name": "Player"}
-        self.app.handle({"chat_member": {"chat": {"id": -123}, "date": self.now,
-            "old_chat_member": {"status": "left", "user": user},
-            "new_chat_member": {"status": "member", "user": user}}})
-        self.app.handle({"message": {"from": {"id": 999}, "chat": {"id": -123, "type": "supergroup"},
-            "new_chat_members": [user], "date": self.now}})
-        self.assertEqual(sum(m == "sendMessage" for m,p in self.api.calls), 1)
-
-    def test_bind_posts_registration_once_and_preserves_ratings(self):
-        message = {"from": {"id": 999}, "chat": {"id": -123, "type": "supergroup"}, "text": "/bind"}
+    def test_bind_posts_one_pin_with_private_link_without_group_ack(self):
+        message = {"from":{"id":999},"chat":{"id":-123,"type":"supergroup"},"text":"/bind"}
         self.app.handle_message(message)
         self.app.handle_message(message)
-        posts = [p for m,p in self.api.calls if m == "sendMessage" and "Выберите свой уровень игры" in p["text"]]
+        posts = [p for m,p in self.api.calls if m == "sendMessage"]
         self.assertEqual(len(posts), 1)
-        self.assertEqual(sum(m == "pinChatMessage" for m,p in self.api.calls), 2)
+        buttons = posts[0]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(buttons[0][0], {"text":"Открыть бота","url":"https://t.me/padel_escape_bot?start=menu"})
+        self.assertEqual(sum(m == "pinChatMessage" for m,p in self.api.calls), 1)
+        self.assertTrue(any(m=="editMessageText" and p["chat_id"]==-123 for m,p in self.api.calls))
         self.assertEqual(self.s.user(1)["level"], "C")
+
+    def test_startup_updates_our_existing_pin_but_never_posts_a_new_one(self):
+        self.app.registration_post(-123, allow_create=False)
+        self.assertFalse(any(m in ("sendMessage","pinChatMessage") for m,p in self.api.calls))
+        original = self.api.call
+        def pinned(method, **kwargs):
+            if method == "getChat":
+                return {"pinned_message":{"message_id":42,"from":{"id":700},
+                        "text":"🎾 PADEL ESCAPE\nВыберите свой уровень игры D–A один раз."}}
+            return original(method, **kwargs)
+        self.api.call = pinned
+        self.app.registration_post(-123, allow_create=False)
+        self.assertEqual(self.s.get_setting("registration_post:-123"),42)
+        self.assertTrue(any(m=="editMessageText" and p["message_id"]==42 for m,p in self.api.calls))
+        self.assertFalse(any(m in ("sendMessage","pinChatMessage") for m,p in self.api.calls))
+
+    def test_commands_live_in_private_menu_and_group_tournaments_are_private(self):
+        configure_private_commands(self.api)
+        self.assertEqual(self.api.calls[0][0], "setMyCommands")
+        self.assertEqual(self.api.calls[0][1]["scope"], {"type":"all_private_chats"})
+        self.assertEqual(self.api.calls[1], ("deleteMyCommands", {"scope":{"type":"default"}}))
+        for cmd in ("/admin","/my","/start","/cancel","/id","/tournaments@different_bot"):
+            self.app.handle_message({"from":{"id":1,"first_name":"Player"},
+                                     "chat":{"id":-123,"type":"supergroup"},"text":cmd})
+        self.assertFalse(any(m=="sendMessage" for m,p in self.api.calls))
+        self.app.handle_message({"from":{"id":1,"first_name":"Player"},
+                                 "chat":{"id":-123,"type":"supergroup"},"text":"/tournaments@padel_escape_bot"})
+        self.assertEqual([p["chat_id"] for m,p in self.api.calls if m=="sendMessage"], [1])
 
     def test_included_buttons_and_presets(self):
         self.app.wizard_prompt(999, {"kind": "wizard", "index": next(i for i, (key, _) in enumerate(FIELDS) if key == "included"), "data": {}})
