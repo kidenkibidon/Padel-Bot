@@ -1004,6 +1004,61 @@ class DomainTests(unittest.TestCase):
         self.assertTrue(any(m=="editMessageText" and p["message_id"]==42 for m,p in self.api.calls))
         self.assertFalse(any(m in ("sendMessage","pinChatMessage") for m,p in self.api.calls))
 
+    def test_availability_private_ui_multiselect_and_admin_counts(self):
+        def click(uid, data, chat_type="private"):
+            self.app.handle({"callback_query": {
+                "id": "cb", "from": {"id": uid, "first_name": "Player"},
+                "message": {"chat": {"type": chat_type, "id": uid if chat_type == "private" else -123},
+                            "message_id": 100}, "data": data}})
+        click(1, "avail")
+        click(1, "avail:times:127:7")
+        self.assertEqual(self.s.player_availability(1), (0,0))
+        click(1, "avail:save:127:7")
+        click(2, "avail:save:1:4")
+        self.assertEqual(self.s.availability_summary(), (2, [[1,1,2]] + [[1,1,1]]*6))
+        click(1, "avail:clear:0:0", "supergroup")
+        self.assertEqual(self.s.player_availability(1), (127,7))
+        click(1, "avadmin:week")
+        self.assertFalse(any("Заполнили расписание" in p.get("text","") for m,p in self.api.calls))
+        click(999, "avadmin:week")
+        self.assertTrue(any(m == "editMessageText" and p["chat_id"] == 999
+                            and "Понедельник: <b>1 / 1 / 2" in p["text"] for m,p in self.api.calls))
+        click(1, "avail:clear:0:0")
+        self.assertEqual(self.s.player_availability(1), (0,0))
+        self.assertEqual(Store(self.path, lambda: self.now).player_availability(2), (1,4))
+
+    def test_quiet_play_intent_is_private_deduped_and_expires_in_dubai(self):
+        self.s.touch_user({"id":999,"first_name":"Organizer"}, True)
+        day, tomorrow = [d.isoformat() for d in self.app.interest_days()]
+        def click(uid, data, group=False):
+            self.app.handle({"callback_query": {
+                "id": "cb", "from": {"id": uid, "first_name": f"Player {uid}"},
+                "message": {"chat": {"id": -123 if group else uid,
+                                     "type": "supergroup" if group else "private"},
+                            "message_id": 100}, "data": data}})
+        click(1, f"interest:set:{day}:1", group=True)
+        self.assertEqual(self.s.play_interest_roster(day,0)[0], 0)
+        click(1, f"interest:set:{day}:1")
+        click(1, f"interest:set:{day}:1")
+        click(2, f"interest:set:{day}:1")
+        click(1, f"interest:set:{tomorrow}:1")
+        click(2, f"interest:set:{day}:0")
+        self.assertEqual(self.s.play_interest_roster(day,0)[0], 1)
+        notice = [n for n in self.s.due_notifications() if n["kind"] == "play_interest"]
+        self.assertEqual([n["user_id"] for n in notice], [999,999])
+        click(2, "avadmin:0:0")
+        click(999, "avadmin:0:0")
+        self.assertFalse(any("Хотят сыграть" in p.get("text","") and p.get("chat_id") != 999
+                             for m,p in self.api.calls))
+        self.assertTrue(any("Хотят сыграть" in p.get("text","") and p.get("chat_id") == 999
+                            for m,p in self.api.calls))
+        self.now = notice[0]["expires"]
+        click(3, f"interest:set:{day}:1")  # Previous day button cannot write after midnight.
+        self.s.tick()
+        self.assertEqual(self.s.play_interest_roster(day,0)[0], 0)
+        self.assertEqual(self.s.play_interest_roster(tomorrow,0)[0], 1)
+        self.assertFalse(self.s.notification_valid(notice[0]))
+
     def test_group_menu_is_scoped_to_bound_chat_and_has_no_admin_commands(self):
         configure_group_commands(self.api, -123)
         method, request = self.api.calls[-1]
