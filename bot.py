@@ -201,7 +201,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         no = sum(r["status"] == "declined" for r in entries)
         lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b>"]
         details, venue, participation, signups = [], [], [], []
-        checked = self.s.verified_level_ids() if organizer else set()
+        checked = self.s.verified_level_ids()
         if organizer:
             lines.append(f"Код турнира: <code>T-{e['id']:05d}</code>")
         if e.get("start"):
@@ -248,7 +248,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                 if compact.get("nickname"):
                     compact["nickname"] = compact["nickname"][:30]
                 label = (esc(compact["display"].replace("@", "＠")) + " · гость") if r.get("guest") else player(compact)
-                if organizer and (r["status"] == "confirmed" or r["user_id"] in checked) and not r.get("guest"):
+                if not r.get("guest") and (r["user_id"] in checked or (organizer and r["status"] == "confirmed")):
                     rating = self.s.rating_profile(r["user_id"])["rating"]
                     name = (compact.get("nickname") or compact.get("display") or "Игрок").replace("@", "＠")
                     label = f"{esc(name)} · {rating:.2f} {esc(compact.get('level') or '—')}"
@@ -273,8 +273,13 @@ class App(LiveRoundUI, CourtCatalogUI):
         page = min(max(0, page), pages - 1)
         lines = [f"<b>Состав турнира</b> · {page+1}/{pages}"]
         selected = entries[page*15:(page+1)*15]
+        checked = self.s.verified_level_ids()
         for index, r in enumerate(selected, page*15+1):
             label = esc(r["display"].replace("@", "＠")) + " · гость" if r.get("guest") else player(r)
+            if r["user_id"] in checked:
+                name = (r.get("nickname") or r.get("display") or "Игрок").replace("@", "＠")
+                rating = self.s.rating_profile(r["user_id"])["rating"]
+                label = f"{esc(name)} · {rating:.2f} {esc(r.get('level') or '—')} ☑️"
             lines.append(f"{index}. {label} — {LABELS[r['status']]}")
         if not entries:
             lines.append("Пока никто не записался.")
@@ -602,6 +607,11 @@ class App(LiveRoundUI, CourtCatalogUI):
         if u.get("level"):
             rows.append([("Снять подтверждение уровня" if checked else "☑️ Подтвердить уровень",
                           f"verify_level:{target}:{u['level']}:{int(not checked)}:{eid or 0}")])
+        group = self.s.get_setting("group_id", self.group)
+        if group and checked:
+            rows.append([("Тег уровня в чате · тест", f"tag_level_test:{target}")])
+        if group and self.s.roster_level_tag(int(group), target):
+            rows.append([("Убрать тестовый тег из чата", f"tag_level_clear:{target}")])
         if u["dm_error"]:
             text += "\n⚠ Личные сообщения не доставлены."
         if eid is not None:
@@ -680,10 +690,12 @@ class App(LiveRoundUI, CourtCatalogUI):
         page = min(max(page, 0), pages-1)
         text = [f"<b>Мой Рейтинг 🏆 · {esc(level) if level != 'all' else 'Все уровни'}</b>",
                 f"Страница {page+1}/{pages} · без срока действия"]
+        checked = self.s.verified_level_ids()
         for i, player in enumerate(players[page*10:(page+1)*10], start=page*10+1):
             name = player["display"].replace("@", "＠")[:40]
             flag = " · предвар." if player["rated_events"] < 3 else ""
-            text.append(f"{i}. {esc(name)} · <b>{player['rating']:.2f}</b> · {esc(player.get('level') or '—')}{flag}")
+            mark = " ☑️" if player["user_id"] in checked else ""
+            text.append(f"{i}. {esc(name)} · <b>{player['rating']:.2f}</b> · {esc(player.get('level') or '—')}{mark}{flag}")
         if not players:
             text.append("Пока нет результатов. Рейтинг появится после подтверждения итогов турнира.")
         rows = [[("Все", "ranking:all:0")]]
@@ -1810,6 +1822,32 @@ class App(LiveRoundUI, CourtCatalogUI):
             target, level, verified, eid = int(p[1]), p[2], p[3] == "1", int(p[4])
             self.s.verify_player_level(uid, target, level, verified)
             self.person(uid, target, eid or None)
+        elif a == "tag_level_test":
+            target = int(p[1])
+            group = self.group_id()
+            profile = self.s.user(target)
+            if not profile or target not in self.s.verified_level_ids():
+                raise RuleError("Сначала подтвердите текущий уровень игрока.")
+            title = self.api.call("getChat", chat_id=group).get("title") or "Подключённая группа"
+            self.send(uid, f"Показать тег «{esc(self.level_chat_tag(profile['level']))}» рядом с именем {player(profile)} в группе <b>{esc(title)}</b>? "
+                           "Сообщение в группу не отправляется.",
+                      kb([[("Поставить тестовый тег",f"tag_level_apply:{target}:{group}:{profile['level']}")],
+                          [("Отмена",f"person:{target}")]]))
+        elif a == "tag_level_apply":
+            target, group, level = int(p[1]), int(p[2]), p[3]
+            if self.group_id() != group:
+                raise RuleError("Подключённая группа изменилась. Откройте карточку игрока заново.")
+            self.apply_chat_level_tag(group, target, level)
+            self.send(uid, "Telegram подтвердил установку тега. Проверьте, как он выглядит в чате.")
+            self.person(uid, target)
+        elif a == "tag_level_clear":
+            target = int(p[1])
+            tracked = self.s.roster_level_tag(self.group_id(),target)
+            if not tracked:
+                raise RuleError("Тестового тега бота нет.")
+            self.clear_chat_level_tag(tracked)
+            self.send(uid, "Тестовый тег бота больше не установлен.")
+            self.person(uid, target)
         elif a == "paid":
             self.s.paid(uid, int(p[1]), int(p[2]), p[3] == "1")
             self.person(uid, int(p[2]), int(p[1]))
@@ -1936,6 +1974,48 @@ class App(LiveRoundUI, CourtCatalogUI):
                 except APIError:
                     pass
 
+    @staticmethod
+    def level_chat_tag(level):
+        return f"{level} подтверждён"
+
+    def ensure_chat_tag_right(self, group):
+        bot = self.api.call("getChatMember", chat_id=group, user_id=self.bot_id)
+        if bot.get("status") not in ("administrator","creator") or not bot.get("can_manage_tags"):
+            raise RuleError("Для теста включите у бота право админа «Управление тегами» в этой группе.")
+
+    def apply_chat_level_tag(self, group, target, level):
+        profile = self.s.user(target)
+        if not profile or profile["level"] != level or target not in self.s.verified_level_ids():
+            raise RuleError("Подтверждение уровня устарело. Откройте карточку игрока заново.")
+        self.ensure_chat_tag_right(group)
+        member = self.api.call("getChatMember", chat_id=group, user_id=target)
+        if member.get("status") != "member":
+            raise RuleError("Для теста нужен обычный участник группы, не администратор.")
+        tracked = self.s.roster_level_tag(group,target)
+        existing = member.get("tag") or ""
+        if existing and (not tracked or existing != tracked["tag"]):
+            raise RuleError("У игрока уже есть другой тег Telegram. Бот его не заменяет.")
+        tag = self.level_chat_tag(level)
+        if self.api.call("setChatMemberTag", chat_id=group,user_id=target,tag=tag) is not True:
+            raise RuleError("Telegram не подтвердил установку тега.")
+        self.s.keep_roster_level_tag(group,target,level,tag)
+
+    def clear_chat_level_tag(self, tracked):
+        group, target, tag = tracked["chat_id"],tracked["user_id"],tracked["tag"]
+        self.ensure_chat_tag_right(group)
+        member = self.api.call("getChatMember",chat_id=group,user_id=target)
+        if member.get("tag")==tag and member.get("status")=="member":
+            if self.api.call("setChatMemberTag",chat_id=group,user_id=target,tag="") is not True:
+                raise RuleError("Telegram не подтвердил удаление тега.")
+        self.s.forget_roster_level_tag(group,target,tag)
+
+    def clean_stale_level_tags(self):
+        for tracked in self.s.due_roster_level_tags():
+            try:
+                self.clear_chat_level_tag(tracked)
+            except (APIError, RuleError):
+                self.s.delay_roster_level_tag(tracked["chat_id"],tracked["user_id"],tracked["tag"])
+
     def deliver_vacancies(self):
         for n in self.s.vacancy_tasks():
             try:
@@ -1958,6 +2038,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             return
         if self.deliver_vacancies() is False:
             return
+        self.clean_stale_level_tags()
         for n in self.s.due_notifications():
             if ((n["kind"] == "payment_expiry" and n["user_id"] not in self.admins)
                     or not self.s.notification_valid(n)):
