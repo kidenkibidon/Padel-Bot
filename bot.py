@@ -248,7 +248,12 @@ class App(LiveRoundUI, CourtCatalogUI):
                 if compact.get("nickname"):
                     compact["nickname"] = compact["nickname"][:30]
                 label = (esc(compact["display"].replace("@", "＠")) + " · гость") if r.get("guest") else player(compact)
-                line = f"\n{index}. {'☑️ ' if r['user_id'] in checked else ''}{label}"
+                if organizer and r["status"] == "confirmed" and not r.get("guest"):
+                    rating = self.s.rating_profile(r["user_id"])["rating"]
+                    name = (compact.get("nickname") or compact.get("display") or "Игрок").replace("@", "＠")
+                    label = f"{esc(name)} · {rating:.2f} {esc(compact.get('level') or '—')}"
+                mark = " ☑️" if r["user_id"] in checked else ""
+                line = f"\n{index}. {label}{mark}"
                 if index == 1:
                     line = heading + line
                 if r["status"] in ("unsure", "offered"):
@@ -544,9 +549,10 @@ class App(LiveRoundUI, CourtCatalogUI):
             elif search and r.get("nickname") and r.get("display") and r["display"] != r["nickname"]:
                 label = label[:27] + " · " + r["display"][:24]
             if eid is not None:
+                rating = self.s.rating_profile(rid)["rating"]
+                mark = " ☑️" if rid in checked else ""
+                label = f"{label} · {rating:.2f} {r.get('level') or '—'}{mark}"
                 label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
-            if rid in checked:
-                label = "☑️ " + label
             buttons.append([(label, f"person:{rid}" if eid is None else f"participant:{eid}:{rid}")])
         nav = []
         target = f"users_search_page:{search['token']}" if search else "users" if eid is None else f"participants:{eid}"
@@ -587,9 +593,10 @@ class App(LiveRoundUI, CourtCatalogUI):
         u = self.s.user(target)
         if not u:
             raise RuleError("Игрок не найден.")
+        checked = eid is not None and target in self.s.organizer_checked(eid)
         text = player(u)
         text += f"\n🎾 Сыграно турниров: {self.s.tournaments_played(target)}"
-        text += "\n" + self.rating_profile_text(target)
+        text += "\n" + self.rating_profile_text(target, checked=checked)
         rows = [[("Изменить стартовую самооценку", f"changelevel:{target}")]]
         if u["dm_error"]:
             text += "\n⚠ Личные сообщения не доставлены."
@@ -608,9 +615,6 @@ class App(LiveRoundUI, CourtCatalogUI):
             else:
                 rows += [[("В неуверенные", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
             if en["status"] == "confirmed":
-                checked = target in self.s.organizer_checked(eid)
-                if checked:
-                    text = "☑️ " + text
                 rows += [[("Снять отметку" if checked else "☑️ Подтвердить организатором",
                            f"oc:{eid}:{target}:{int(not checked)}:{en['joined_at']}")]]
                 if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
@@ -644,13 +648,17 @@ class App(LiveRoundUI, CourtCatalogUI):
         rows.append([("Мой профиль", "profile"), ("Меню", "menu")])
         self.send(uid, "\n".join(lines), kb(rows))
 
-    def rating_profile_text(self, uid):
+    def rating_profile_text(self, uid, checked=False):
         rating = self.s.rating_profile(uid)
+        level = esc(rating.get("level") or "—")
         text = f"Мой Рейтинг 🏆: {rating['rating']:.2f}"
+        if checked:
+            text += f" {level} ☑️"
         ref = self.s.player_ref(uid)
         if ref:
             text += f"\nКод игрока: <code>{ref}</code>"
-        text += "\nУровень игры: " + esc(rating.get("level") or "—")
+        if not checked:
+            text += "\nУровень игры: " + level
         if rating["rank"] is not None:
             text += f"\n📊 Место в группе: {rating['rank']}"
             delta = rating["last_delta"]
