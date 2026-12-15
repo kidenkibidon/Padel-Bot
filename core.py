@@ -67,6 +67,13 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
               id INTEGER PRIMARY KEY, username TEXT, display TEXT NOT NULL,
               full_name TEXT DEFAULT '', level TEXT, private_started INTEGER DEFAULT 0,
               dm_error TEXT DEFAULT '');
+            CREATE TABLE IF NOT EXISTS player_availability(
+              user_id INTEGER PRIMARY KEY REFERENCES users(id),
+              days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 127),
+              periods INTEGER NOT NULL CHECK(periods BETWEEN 1 AND 7));
+            CREATE TABLE IF NOT EXISTS player_play_interest(
+              date TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id),
+              PRIMARY KEY(date,user_id));
             CREATE TABLE IF NOT EXISTS events(
               id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL,
               status TEXT NOT NULL DEFAULT 'draft', revision INTEGER NOT NULL DEFAULT 1,
@@ -752,6 +759,58 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             r = c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid, uid)).fetchone()
             return dict(r) if r else None
 
+    def player_availability(self, uid):
+        with self.db() as c:
+            row = c.execute("SELECT days,periods FROM player_availability WHERE user_id=?", (uid,)).fetchone()
+            return tuple(row) if row else (0, 0)
+
+    def save_player_availability(self, uid, days, periods):
+        if (days, periods) != (0, 0) and not (1 <= days <= 127 and 1 <= periods <= 7):
+            raise RuleError("Выберите хотя бы один день и один период.")
+        with self.db() as c:
+            if days:
+                c.execute("INSERT OR REPLACE INTO player_availability VALUES(?,?,?)", (uid, days, periods))
+            else:
+                c.execute("DELETE FROM player_availability WHERE user_id=?", (uid,))
+
+    def availability_summary(self):
+        with self.db() as c:
+            options = list(c.execute("SELECT days,periods FROM player_availability"))
+        return len(options), [
+            [sum(bool(days & (1 << day) and periods & (1 << slot)) for days, periods in options)
+             for slot in range(3)] for day in range(7)]
+
+    def play_interest_dates(self, uid, dates):
+        with self.db() as c:
+            return {r[0] for r in c.execute(
+                "SELECT date FROM player_play_interest WHERE user_id=? AND date IN (?,?)", (uid, *dates))}
+
+    def set_play_interest(self, uid, day, value, today, admins, expires, keyboard):
+        with self.db() as c:
+            c.execute("DELETE FROM player_play_interest WHERE date < ?", (today,))
+            if not value:
+                c.execute("DELETE FROM player_play_interest WHERE date=? AND user_id=?", (day, uid))
+                return
+            added = c.execute("INSERT OR IGNORE INTO player_play_interest VALUES(?,?)", (day, uid)).rowcount
+            if not added:
+                return
+            for admin in admins:
+                if c.execute("SELECT 1 FROM users WHERE id=? AND private_started=1", (admin,)).fetchone():
+                    self.enqueue(c, f"play-interest:{day}:{admin}", admin,
+                                 f"Есть запрос сыграть {day[8:10]}.{day[5:7]}. Актуальный список в админке.",
+                                 "play_interest", keyboard=keyboard, expires=expires)
+
+    def play_interest_roster(self, day, page, limit=10):
+        with self.db() as c:
+            count = c.execute("SELECT COUNT(*) FROM player_play_interest WHERE date=?", (day,)).fetchone()[0]
+            pages = max(1, (count + limit - 1) // limit)
+            page = min(max(0, page), pages - 1)
+            rows = c.execute("""SELECT coalesce(nullif(u.nickname,''),u.display) name,u.username
+                                FROM player_play_interest i JOIN users u ON u.id=i.user_id
+                                WHERE i.date=? ORDER BY name COLLATE NOCASE,u.id LIMIT ? OFFSET ?""",
+                             (day, limit, page*limit)).fetchall()
+        return count, page, pages, rows
+
     def enqueue(self, c, key, uid, text, kind, eid=None, revision=None, keyboard=None, due=None, expires=None):
         c.execute("""INSERT OR IGNORE INTO outbox(dedupe,user_id,text,keyboard,event_id,revision,kind,due,expires)
           VALUES(?,?,?,?,?,?,?,?,?)""", (key, uid, text, json.dumps(keyboard) if keyboard else None,
@@ -877,6 +936,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         with self.db() as c:
             now = self.clock()
             c.execute("DELETE FROM vacancy_group_activity WHERE group_at < ?", (now-300,))
+            c.execute("DELETE FROM player_play_interest WHERE date < date(?, 'unixepoch', '+4 hours')", (now,))
             for er in c.execute("SELECT id FROM events WHERE status IN ('published','closed')").fetchall():
                 eid = er[0]
                 e = self._event(c, eid)
@@ -920,6 +980,10 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 return bool(c.execute("""SELECT 1 FROM entries WHERE event_id=? AND user_id=?
                                          AND status='confirmed' AND paid=0 AND joined_at=?""",
                                       (n["event_id"], n["user_id"], float(n["dedupe"].rsplit(":", 1)[1]))).fetchone())
+        if n["kind"] == "play_interest":
+            day = n["dedupe"].split(":")[1]
+            with self.db() as c:
+                return bool(c.execute("SELECT 1 FROM player_play_interest WHERE date=? LIMIT 1", (day,)).fetchone())
         if n["kind"] == "level_notice":
             profile = self.user(n["user_id"])
             expected_level = n["text"].rsplit("→",1)[-1].strip().rstrip(".")
