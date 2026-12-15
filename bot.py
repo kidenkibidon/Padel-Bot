@@ -12,6 +12,7 @@ import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
+from urllib.parse import quote
 import urllib.request
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -20,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from scoring import validate_scores
 from round_admin import LiveRoundUI
+from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
 from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
 
 LOG = logging.getLogger("padel")
@@ -74,10 +76,14 @@ class APIError(Exception):
 class Telegram:
     def __init__(self, token):
         self.base = "https://api.telegram.org/bot" + token + "/"
+        self.file_base = "https://api.telegram.org/file/bot" + token + "/"
 
     def call(self, method, **params):
         raw = json.dumps(params).encode()
-        req = urllib.request.Request(self.base + method, raw, {"Content-Type": "application/json"})
+        return self.request(method, raw, "application/json")
+
+    def request(self, method, raw, content_type):
+        req = urllib.request.Request(self.base + method, raw, {"Content-Type": content_type})
         try:
             with urllib.request.urlopen(req, timeout=40) as res:
                 result = json.load(res)
@@ -94,12 +100,36 @@ class Telegram:
                            result.get("parameters", {}).get("retry_after"))
         return result["result"]
 
+    def download_photo(self, file_id):
+        meta = self.call("getFile", file_id=file_id)
+        if meta.get("file_size", 0) > MAX_PHOTO_BYTES or not meta.get("file_path"):
+            raise RuleError("Не удалось открыть фото. Пришлите изображение размером до 8 МБ.")
+        try:
+            with urllib.request.urlopen(self.file_base + quote(meta["file_path"], safe="/"), timeout=15) as response:
+                raw = response.read(MAX_PHOTO_BYTES + 1)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise RuleError("Не удалось скачать фото. Попробуйте отправить его ещё раз.") from None
+        if len(raw) > MAX_PHOTO_BYTES:
+            raise RuleError("Фото слишком большое. Пришлите изображение до 8 МБ.")
+        return raw
+
+    def send_banner(self, uid, jpeg):
+        boundary = secrets.token_hex(24)
+        chunks = []
+        for key, value in (("chat_id", str(uid)), ("caption", "Предпросмотр шапки турнира · 1200 × 500")):
+            chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n"
+                           f"\r\n{value}\r\n").encode())
+        chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; "
+                       'filename="court.jpg"\r\nContent-Type: image/jpeg\r\n\r\n').encode())
+        chunks.extend((jpeg, f"\r\n--{boundary}--\r\n".encode()))
+        return self.request("sendPhoto", b"".join(chunks), "multipart/form-data; boundary=" + boundary)
+
     def send(self, chat, text, keyboard=None, **extra):
         return self.call("sendMessage", chat_id=chat, text=text, parse_mode="HTML",
                          link_preview_options={"is_disabled": True}, **({"reply_markup": keyboard} if keyboard else {}), **extra)
 
 
-class App(LiveRoundUI):
+class App(LiveRoundUI, CourtCatalogUI):
     def __init__(self, store, api, owner, admins=(), group=None, username=None, levels=None):
         self.s, self.api, self.owner = store, api, owner
         self.admins = set(admins) | {owner}
@@ -120,6 +150,20 @@ class App(LiveRoundUI):
 
     def send(self, uid, text, keyboard=None):
         return self.api.send(uid, text, keyboard)
+
+    def court_banner_photo(self, uid, file_id):
+        self.admin(uid)
+        original = self.api.download_photo(file_id)
+        try:
+            banner = crop_banner(original)
+        except (OSError, ValueError, SyntaxError):
+            raise RuleError("Не удалось обработать фото. Пришлите другое изображение.") from None
+        result = self.api.send_banner(uid, banner)
+        # Telegram may return several resolutions; retain the highest one to reuse in events.
+        photos = result.get("photo") or []
+        if not photos or not photos[-1].get("file_id"):
+            raise RuleError("Шапка не сохранилась. Пришлите фото ещё раз.")
+        return photos[-1]["file_id"]
 
     def menu(self, uid):
         rows = [[("Ближайшие турниры", "events"), ("Мои регистрации", "mine")],
@@ -315,7 +359,7 @@ class App(LiveRoundUI):
     def admin_menu(self, uid):
         self.admin(uid)
         self.send(uid, "<b>Административная панель</b>", kb([
-            [("Создать турнир", "new"), ("Турниры", "admin_events")],
+            [("Корты", "courts"), ("Турниры", "admin_events")],
             [("Найти турнир по коду", "tsearch"), ("Найти игрока по коду", "psearch")],
             [("Черновики", "drafts"), ("Корзина", "trash")],
             [("Завершённые / результаты", "completed_events")],
@@ -1112,7 +1156,9 @@ class App(LiveRoundUI):
             self.level_prompt(uid)
             return
         self.admin(uid)
-        if kind == "live_round":
+        if kind == "court_template":
+            self.court_message(uid, session, m)
+        elif kind == "live_round":
             self.live_message(uid, session, text)
         elif kind == "results" and session.get("score_input"):
             mode = session["score_input"]
@@ -1399,7 +1445,9 @@ class App(LiveRoundUI):
     def admin_callback(self, uid, p):
         self.admin(uid)
         a = p[0]
-        if a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final"):
+        if a in ("courts", "court_add", "court_open", "court_edit", "court_use", "court_form"):
+            self.court_callback(uid, p)
+        elif a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final"):
             self.live_callback(uid, p)
         elif a == "admin":
             self.admin_menu(uid)

@@ -90,6 +90,10 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
               event_id INTEGER NOT NULL REFERENCES events(id), user_id INTEGER NOT NULL REFERENCES users(id),
               before_rating REAL NOT NULL, after_rating REAL NOT NULL, delta REAL NOT NULL,
               PRIMARY KEY(event_id,user_id));
+            CREATE TABLE IF NOT EXISTS court_templates(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+              name_key TEXT NOT NULL UNIQUE, photo TEXT NOT NULL, location TEXT NOT NULL,
+              revision INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS sessions(user_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS outbox(
@@ -262,6 +266,38 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             raise RuleError("Нужна https-ссылка на карту или Telegram-локация.")
         if (data.get("close_at") or data["start"]) > data["start"]:
             raise RuleError("Запись должна закрываться не позже начала.")
+
+    def courts(self):
+        with self.db() as c:
+            return [dict(row) for row in c.execute("SELECT * FROM court_templates ORDER BY name_key, id")]
+
+    def court(self, cid):
+        with self.db() as c:
+            row = c.execute("SELECT * FROM court_templates WHERE id=?", (cid,)).fetchone()
+            if not row:
+                raise RuleError("Корт не найден. Откройте список заново.")
+            return dict(row)
+
+    def save_court(self, actor, data, cid=None, revision=None):
+        name = " ".join((data.get("court") or "").split())
+        photo, location = data.get("photo"), data.get("location")
+        if not 1 <= len(name) <= 120 or not photo or not location or not location.startswith("https://"):
+            raise RuleError("Для заготовки нужны название, фото и локация.")
+        values = (name, name.casefold(), photo, location)
+        with self.db() as c:
+            duplicate = c.execute("SELECT id FROM court_templates WHERE name_key=?", (values[1],)).fetchone()
+            if duplicate and duplicate["id"] != cid:
+                raise RuleError("Корт с таким названием уже есть. Откройте его из списка и отредактируйте.")
+            if cid is None:
+                cid = c.execute("INSERT INTO court_templates(name,name_key,photo,location) VALUES(?,?,?,?)",
+                                values).lastrowid
+            else:
+                result = c.execute("""UPDATE court_templates SET name=?,name_key=?,photo=?,location=?,revision=revision+1
+                                      WHERE id=? AND revision=?""", (*values, cid, revision))
+                if result.rowcount != 1:
+                    raise RuleError("Заготовку уже изменили. Откройте её заново.")
+            self.audit(c, actor, "save_court", cid)
+            return cid
 
     def save_event(self, actor, data, eid=None):
         with self.db() as c:

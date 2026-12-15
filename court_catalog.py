@@ -1,0 +1,160 @@
+"""Private court templates and compact tournament banners."""
+from html import escape
+from io import BytesIO
+from urllib.parse import urlsplit
+import secrets
+
+from core import RuleError
+
+BANNER_SIZE = (1200, 500)
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+FIELDS = ("court", "photo", "location")
+PROMPTS = (
+    "Введите название корта.",
+    "Пришлите фото как изображение. Бот сделает широкую шапку 1200 × 500, обрезав по центру.",
+    "Пришлите геолокацию Telegram или ссылку на карту (https://).",
+)
+
+
+def crop_banner(source):
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(BytesIO(source), formats=("JPEG", "PNG", "WEBP")) as image:
+            if image.width * image.height > 24_000_000:
+                raise ValueError("Image too large")
+            banner = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"),
+                                  BANNER_SIZE, method=Image.Resampling.LANCZOS)
+            out = BytesIO()
+            banner.save(out, format="JPEG", quality=88, optimize=True)
+            return out.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Image too large") from exc
+
+
+def keyboard(rows):
+    return {"inline_keyboard": [[{"text": label, "callback_data": action}
+                                 for label, action in row] for row in rows]}
+
+
+def html(value):
+    return escape(value, quote=True)
+
+
+class CourtCatalogUI:
+    def courts_menu(self, uid, page=0):
+        self.admin(uid)
+        courts = self.s.courts()
+        last = max(0, (len(courts) - 1) // 8)
+        page = max(0, min(page, last))
+        rows = [[(court["name"][:54], f"court_open:{court['id']}")] for court in courts[page*8:page*8+8]]
+        nav = []
+        if page:
+            nav.append(("←", f"courts:{page-1}"))
+        if page < last:
+            nav.append(("→", f"courts:{page+1}"))
+        if nav:
+            rows.append(nav)
+        rows.extend([[("Добавить корт", "court_add")], [("Назад", "admin")],
+                     [("Создать турнир", "new")]])
+        hint = ("Выберите заготовку или создайте турнир с нуля." if courts
+                else "Здесь будут заготовки регулярных кортов: название, фото и локация.")
+        self.send(uid, f"<b>Корты</b>\n{hint}", keyboard(rows))
+
+    def court_card(self, uid, court):
+        self.api.call("sendPhoto", chat_id=uid, photo=court["photo"])
+        self.send(uid, f"<b>{html(court['name'])}</b>\n"
+                       f'<a href="{html(court["location"])}">🗺 Открыть карту</a>',
+                  keyboard([[("Использовать корт", f"court_use:{court['id']}")],
+                            [("Редактировать корт", f"court_edit:{court['id']}")],
+                            [("Назад", "courts")]]))
+
+    def court_form(self, uid, s):
+        s["token"] = secrets.token_hex(4)
+        token = s["token"]
+        prefix = f"court_form:{token}:"
+        index = s["index"]
+        data = s["data"]
+        rows = []
+        if index < 3:
+            key = FIELDS[index]
+            text = f"<b>Заготовка корта · {index+1}/3</b>\n" + PROMPTS[index]
+            if data.get(key):
+                rows.append([("Оставить как есть", prefix+"keep")])
+        else:
+            text = (f"<b>Проверьте заготовку</b>\n📍 {html(data['court'])}\n"
+                    f'<a href="{html(data["location"])}">🗺 Открыть карту</a>\n'
+                    "Фото будет использоваться как шапка турнира.")
+            rows.append([("Сохранить корт", prefix+"save")])
+        if index:
+            rows.append([("Назад", prefix+"back")])
+        rows.append([("Отмена", prefix+"cancel")])
+        self.s.session(uid, s)
+        self.send(uid, text, keyboard(rows))
+
+    def court_message(self, uid, s, message):
+        index = s["index"]
+        if index >= 3:
+            raise RuleError("Проверьте заготовку и нажмите «Сохранить корт» или «Назад».")
+        key = FIELDS[index]
+        if key == "photo":
+            if not message.get("photo"):
+                raise RuleError("Пришлите фотографию как изображение, не как файл.")
+            value = self.court_banner_photo(uid, message["photo"][-1]["file_id"])
+        else:
+            value = self.parse_field(key, message, s["data"])
+            if key == "court":
+                value = " ".join(value.split())
+            else:
+                try:
+                    valid = bool(urlsplit(value).hostname)
+                except ValueError:
+                    valid = False
+                if not valid:
+                    raise RuleError("Нужна корректная https-ссылка на карту или Telegram-локация.")
+        s["data"][key] = value
+        s["index"] += 1
+        self.court_form(uid, s)
+
+    def court_callback(self, uid, p):
+        self.admin(uid)
+        action = p[0]
+        if action == "courts":
+            if (self.s.session(uid) or {}).get("kind") == "court_template":
+                self.s.session(uid, clear=True)
+            self.courts_menu(uid, int(p[1]) if len(p) == 2 else 0)
+            return
+        if action == "court_form":
+            s = self.s.session(uid)
+            if not s or s.get("kind") != "court_template" or s.get("token") != p[1]:
+                raise RuleError("Эта форма устарела. Откройте «Корты» заново.")
+            choice = p[2]
+            if choice == "cancel":
+                self.s.session(uid, clear=True)
+                self.courts_menu(uid)
+                return
+            if choice == "save" and s["index"] == 3:
+                self.s.save_court(uid, s["data"], s.get("id"), s.get("revision"))
+                self.s.session(uid, clear=True)
+                self.courts_menu(uid)
+                return
+            if choice == "back" and s["index"]:
+                s["index"] -= 1
+            elif choice == "keep" and s["index"] < 3 and s["data"].get(FIELDS[s["index"]]):
+                s["index"] += 1
+            else:
+                raise RuleError("Кнопка не относится к этому шагу.")
+            self.court_form(uid, s)
+            return
+        court = None if action == "court_add" else self.s.court(int(p[1]))
+        if action == "court_open":
+            self.court_card(uid, court)
+            return
+        self.pause_wizard(uid)
+        data = (dict(court=court["name"], photo=court["photo"], location=court["location"]) if court else {})
+        if action == "court_use":
+            self.wizard_prompt(uid, {"kind": "wizard", "index": 2, "data": data})
+        elif action in ("court_add", "court_edit"):
+            s = {"kind": "court_template", "index": 0, "data": data}
+            if court:
+                s.update(id=court["id"], revision=court["revision"])
+            self.court_form(uid, s)
