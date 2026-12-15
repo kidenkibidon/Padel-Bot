@@ -31,12 +31,18 @@ def changes_v1(before, counts, mode, rows):
     residuals = defaultdict(list)
     if mode == "points":
         points = dict(rows)
-        places = point_places(points)
-        for u, p in places.items():
-            for v,q in places.items():
+        for u, points_u in points.items():
+            for v, points_v in points.items():
                 if u == v:
                     continue
-                actual = .5 if p == q else float(p < q)
+                gap = points_u - points_v
+                if gap == 0:
+                    actual = .5
+                else:
+                    # League totals are a proxy, not a head-to-head result.
+                    # Relative margin is scale-independent and bounded.
+                    margin = min(1, 4 * abs(gap) / (points_u + points_v))
+                    actual = .5 + math.copysign(.25 + .25 * margin, gap)
                 residuals[u].append(actual - expected(before[u], before[v]))
     else:
         for a,b,c,d,x,y in rows:

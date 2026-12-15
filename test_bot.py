@@ -452,6 +452,20 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.get_setting(f"event_scoring:{self.eid}")["version"], 1)
         self.assertEqual(self.s.rating_profile(4)["rated_events"], 1)
 
+    def test_aggregate_scoring_uses_both_relative_margin_and_prior_skill(self):
+        from scoring import changes_v1
+        even = {1:4.0, 2:4.0}
+        close = [[1,90],[2,82]]
+        wide = [[1,90],[2,60]]
+        def delta(before, scores):
+            return changes_v1(before, {}, "points", scores)[1]
+        self.assertGreater(delta(even, wide), delta(even, close))
+        self.assertGreater(delta({1:4.0, 2:4.5}, close), delta(even, close))
+        self.assertEqual(delta(even, [[1,81],[2,81]]), 0.0)
+        self.assertLess(delta({1:4.5, 2:4.0}, [[1,81],[2,81]]), 0.0)
+        self.assertAlmostEqual(delta(even, close), delta(even, [[1,180],[2,164]]))
+        self.assertLessEqual(delta({1:1.0, 2:7.0}, [[1,100],[2,0]]), .20)
+
     def test_scoring_v1_rounds_strength_margin_and_cap(self):
         from scoring import changes_v1, validate_scores
         even = {1:3.0, 2:3.0, 3:3.0, 4:3.0}
