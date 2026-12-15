@@ -1750,11 +1750,11 @@ class DomainTests(unittest.TestCase):
         self.repeat_text(f"T-{self.eid:05d}")
         self.assertIn(f"T-{self.eid:05d}", self.api.calls[-1][1]["text"])
         self.repeat_click(f"participant:{self.eid}:1")
-        key = self.repeat_buttons()["☑️ Подтвердить организатором"]
+        key = self.repeat_buttons()["☑️ Подтвердить уровень"]
         self.repeat_click(key, uid=1)
-        self.assertEqual(self.s.organizer_checked(self.eid), set())
+        self.assertEqual(self.s.verified_level_ids(), set())
         self.repeat_click(key)
-        self.assertEqual(self.s.organizer_checked(self.eid), {1})
+        self.assertEqual(self.s.verified_level_ids(), {1})
         self.assertIn("3.50 C ☑️", self.api.calls[-1][1]["text"])
         self.assertIn("3.50 C ☑️", self.app.card_text(self.s.event(self.eid), organizer=True))
         self.repeat_click(f"participants:{self.eid}:0")
@@ -1762,7 +1762,50 @@ class DomainTests(unittest.TestCase):
                             for label in self.repeat_buttons()))
         self.assertNotIn("☑️", self.app.card_text(self.s.event(self.eid)))
         self.s.join(self.eid, 1, "no")
-        self.assertEqual(self.s.organizer_checked(self.eid), set())
+        self.assertEqual(self.s.verified_level_ids(), {1})
+        self.app.person(999,1)
+        self.assertIn("Снять подтверждение уровня", self.repeat_buttons())
+
+    def test_admin_level_change_can_be_quiet_or_send_one_private_notice(self):
+        self.s.verify_player_level(999, 1, "C", True)
+        self.repeat_click("person:1")
+        self.repeat_click(self.repeat_buttons()["Изменить уровень"])
+        self.repeat_click(self.repeat_buttons()["B · 4.50"])
+        self.assertEqual(self.s.rating_profile(1)["level"], "B")
+        self.assertEqual(self.s.verified_level_ids(), set())
+        menu = self.repeat_buttons()
+        self.assertFalse(any(n["kind"]=="level_notice" for n in self.s.due_notifications()))
+        self.repeat_click(menu["Не оповещать ✖️"])
+        self.repeat_click(menu["Оповестить 📢"])
+        self.assertFalse(any(n["kind"]=="level_notice" for n in self.s.due_notifications()))
+        self.repeat_click("changelevel:1")
+        self.repeat_click(self.repeat_buttons()["B+ · 5.25"])
+        yes = self.repeat_buttons()["Оповестить 📢"]
+        self.repeat_click(yes, uid=2)
+        self.repeat_click(yes)
+        self.repeat_click(yes)
+        self.assertEqual(len([n for n in self.s.due_notifications() if n["kind"]=="level_notice"]),1)
+        self.app.deliver()
+        notices = [p for m,p in self.api.calls if m=="sendMessage" and "Администратор изменил ваш уровень" in p["text"]]
+        self.assertEqual([p["chat_id"] for p in notices], [1])
+
+    def test_manual_level_change_preserves_past_history_and_seeds_future_results(self):
+        self.fill()
+        places = {1:1,2:2,3:3,4:4}
+        self.s.save_results(999,self.eid,places,[1,2,3,4],{})
+        historic = self.s.event_rating_changes(self.eid)
+        self.s.change_player_level(999,1,"B","once")
+        self.assertEqual(self.s.rating_profile(1)["rating"],4.5)
+        self.assertEqual(self.s.rating_profile(1)["rated_events"],1)
+        self.assertEqual(self.s.event_rating_changes(self.eid),historic)
+        later = self.s.save_event(999,dict(self.data,start=self.data["start"]+86400,close_at=self.data["close_at"]+86400,levels=[]))
+        self.s.publish(999,later)
+        for uid in places:
+            self.s.join(later,uid,"go")
+        self.s.save_results(999,later,places,[1,2,3,4],{})
+        self.assertEqual(self.s.event_rating_changes(self.eid),historic)
+        self.assertEqual(self.s.event_rating_changes(later)[1]["before_rating"],4.5)
+        self.assertEqual(self.s.rating_profile(1)["rated_events"],2)
 
     def test_guest_ref_lookup_and_points_history_via_telegram(self):
         for uid in (1,2,3):
