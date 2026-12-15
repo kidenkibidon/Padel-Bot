@@ -85,3 +85,13 @@ def changes_v2(before, counts, places, mode, rows):
         mean = sum(residuals[uid]) / max(1, len(residuals[uid]))
         changes[uid] = max(-rating, -cap, min(cap, cap*mean))
     return changes
+
+
+def changes_v3(before, counts, places, mode, rows):
+    """Use v2 performance, with a visible minimum gain for first place."""
+    changes = changes_v2(before, counts, places, mode, rows)
+    if len(before) >= 2:
+        for uid, place in places.items():
+            if place == 1:
+                changes[uid] = max(changes[uid], .020)
+    return changes

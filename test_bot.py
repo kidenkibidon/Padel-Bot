@@ -617,7 +617,7 @@ class DomainTests(unittest.TestCase):
         self.repeat_click(self.repeat_buttons()["Подтвердить результаты"])
         places = self.s.results(self.eid)
         self.assertEqual((places[3], places[4], places[5]), (3,3,5))
-        self.assertEqual(self.s.get_setting(f"event_scoring:{self.eid}")["version"], 2)
+        self.assertEqual(self.s.get_setting(f"event_scoring:{self.eid}")["version"], 3)
         self.assertEqual(self.s.rating_profile(4)["rated_events"], 1)
 
     def test_aggregate_scoring_uses_both_relative_margin_and_prior_skill(self):
@@ -1314,9 +1314,42 @@ class DomainTests(unittest.TestCase):
             for uid in (1,2,3,4):
                 s.join(eid, uid, "go")
             s.save_results(999, eid, {1:1,2:1,3:3,4:3}, [1,2,3,4], {})
-            self.assertEqual(s.get_setting(f"event_scoring:{eid}"), {"version":2, "mode":"places", "rows":[]})
+            self.assertEqual(s.get_setting(f"event_scoring:{eid}"), {"version":3, "mode":"places", "rows":[]})
             output.append(s.event_rating_changes(eid))
         self.assertTrue(all(result == output[0] for result in output))
+
+    def test_first_place_has_positive_floor_against_weaker_field_in_every_input_mode(self):
+        from scoring import changes_v2, changes_v3
+        ratings = {1:7.0, 2:6.5, 3:2.25, 4:2.25}
+        places = {1:1,2:1,3:3,4:3}
+        for mode, rows in (("places", []), ("points", [[1,50],[2,50],[3,49],[4,49]]),
+                           ("rounds", [[1,2,3,4,12,11]])):
+            with self.subTest(mode=mode):
+                before = changes_v2(ratings, {1:5}, places, mode, rows)
+                self.assertLess(before[1], 0)
+                after = changes_v3(ratings, {1:5}, places, mode, rows)
+                self.assertEqual((after[1],after[2]), (.020,.020))
+                self.assertEqual((after[3],after[4]), (before[3],before[4]))
+        self.assertEqual(changes_v3({1:7.0}, {}, {1:1}, "places", [])[1], 0)
+
+    def test_v2_replay_stays_unchanged_but_new_winner_gets_visible_gain(self):
+        self.s.set_level(999, 1, "A+")
+        for uid in (1,2,3,4):
+            self.s.join(self.eid,uid,"go",force=True)
+        places={1:1,2:2,3:3,4:4}
+        self.s.setting(f"event_scoring:{self.eid}",dict(version=2,mode="places",rows=[]))
+        self.s.save_results(999,self.eid,places,places,{})
+        historical = self.s.event_rating_changes(self.eid)
+        self.assertLess(historical[1]["delta"],0)
+        new = self.s.save_event(999,dict(self.data,start=self.data["start"]+86400,
+                                       close_at=self.data["close_at"]+86400))
+        self.s.publish(999,new)
+        for uid in places:
+            self.s.join(new,uid,"go",force=True)
+        self.s.save_results(999,new,places,places,{})
+        self.assertAlmostEqual(self.s.event_rating_changes(new)[1]["delta"],.020)
+        self.assertIn("(+0.020)", self.s.personal_result_message(new,1))
+        self.assertEqual(self.s.event_rating_changes(self.eid),historical)
 
     def test_universal_rating_shared_margin_and_experience_caps(self):
         from scoring import actual_v2, changes_v2
@@ -1601,7 +1634,7 @@ class DomainTests(unittest.TestCase):
                  (3.24,"C-"),(3.25,"C"),(3.74,"C"),(3.75,"C+"),(3.99,"C+"),
                  (4.0,"B-"),(4.49,"B-"),(4.5,"B"),(4.99,"B"),
                  (5.0,"B+"),(5.74,"B+"),(5.75,"A-"),(5.99,"A-"),
-                 (6.0,"A"),(6.74,"A"),(6.75,"A+"),(8.0,"A+"),(2.749,"C-")]
+                 (6.0,"A"),(6.74,"A"),(6.75,"A+"),(8.0,"A+"),(2.749,"D+"),(2.7496,"C-"),(4.499,"B-"),(4.4996,"B")]
         for rating, expected in cases:
             self.assertEqual(level_for_rating(rating), expected)
 
@@ -1792,7 +1825,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(len(messages), 2)
         self.assertTrue(all(p["chat_id"] in (1,2) for p in messages))
         self.assertIn("Ваше место: 1 из 2", messages[0]["text"])
-        self.assertIn("3.50 → 3.56", messages[0]["text"])
+        self.assertIn("3.500 → 3.562", messages[0]["text"])
         self.assertIn("history:0", str(messages[0]["reply_markup"]))
         self.assertEqual(Store(self.path, lambda: self.now).due_notifications(), [])
 
@@ -1809,7 +1842,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("Итоги турнира обновлены", messages[0]["text"])
         self.assertIn("Ваше место: 2 из 2", messages[0]["text"])
-        self.assertIn("3.50 → 3.44", messages[0]["text"])
+        self.assertIn("3.500 → 3.438", messages[0]["text"])
 
     def test_queued_result_text_uses_latest_replayed_rating_history(self):
         first = self.completed_history_event(0)
@@ -1817,7 +1850,7 @@ class DomainTests(unittest.TestCase):
         queued = [n for n in self.s.due_notifications() if n["event_id"]==second and n["user_id"]==1][0]
         self.s.save_results(999, first, {1:2,2:1}, [1,2], {1:1,2:2})
         self.assertTrue(self.s.notification_valid(queued))
-        self.assertIn("3.44 →", self.s.personal_result_message(second, 1))
+        self.assertIn("3.438 →", self.s.personal_result_message(second, 1))
         self.assertAlmostEqual(self.s.player_history(1)["rows"][0]["before_rating"], 3.4375)
 
     def test_history_ui_private_only_no_payment_changes_or_disclosure(self):
@@ -1858,13 +1891,13 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.verified_level_ids(), set())
         self.repeat_click(key)
         self.assertEqual(self.s.verified_level_ids(), {1})
-        self.assertIn("3.50 C ☑️", self.api.calls[-1][1]["text"])
-        self.assertIn("3.50 C ☑️", self.app.card_text(self.s.event(self.eid), organizer=True))
+        self.assertIn("3.500 C ☑️", self.api.calls[-1][1]["text"])
+        self.assertIn("3.500 C ☑️", self.app.card_text(self.s.event(self.eid), organizer=True))
         self.repeat_click(f"participants:{self.eid}:0")
-        self.assertTrue(any("3.50 C ☑️" in label and not label.startswith("☑️")
+        self.assertTrue(any("3.500 C ☑️" in label and not label.startswith("☑️")
                             for label in self.repeat_buttons()))
-        self.assertIn("3.50 C ☑️", self.app.card_text(self.s.event(self.eid)))
-        self.assertIn("3.50 C ☑️", self.app.roster_text(self.eid)[0])
+        self.assertIn("3.500 C ☑️", self.app.card_text(self.s.event(self.eid)))
+        self.assertIn("3.500 C ☑️", self.app.roster_text(self.eid)[0])
         self.s.join(self.eid, 1, "no")
         self.assertEqual(self.s.verified_level_ids(), {1})
         self.app.person(999,1)
@@ -1876,7 +1909,7 @@ class DomainTests(unittest.TestCase):
         self.assertFalse(self.s.event(self.eid)["dirty"])
         self.s.verify_player_level(999,1,"C",True)
         self.assertTrue(self.s.event(self.eid)["dirty"])
-        self.assertIn("3.50 C ☑️", self.app.card_text(self.s.event(self.eid)))
+        self.assertIn("3.500 C ☑️", self.app.card_text(self.s.event(self.eid)))
         self.api.calls.clear()
         original = self.api.call
         state = {"existing":"","right":True}
@@ -1918,7 +1951,7 @@ class DomainTests(unittest.TestCase):
         self.s.verify_player_level(999, 1, "C", True)
         self.repeat_click("person:1")
         self.repeat_click(self.repeat_buttons()["Изменить уровень"])
-        self.repeat_click(self.repeat_buttons()["B · 4.50"])
+        self.repeat_click(self.repeat_buttons()["B · 4.500"])
         self.assertEqual(self.s.rating_profile(1)["level"], "B")
         self.assertEqual(self.s.verified_level_ids(), set())
         menu = self.repeat_buttons()
@@ -1927,7 +1960,7 @@ class DomainTests(unittest.TestCase):
         self.repeat_click(menu["Оповестить 📢"])
         self.assertFalse(any(n["kind"]=="level_notice" for n in self.s.due_notifications()))
         self.repeat_click("changelevel:1")
-        self.repeat_click(self.repeat_buttons()["B+ · 5.25"])
+        self.repeat_click(self.repeat_buttons()["B+ · 5.250"])
         yes = self.repeat_buttons()["Оповестить 📢"]
         self.repeat_click(yes, uid=2)
         self.repeat_click(yes)

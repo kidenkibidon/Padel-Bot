@@ -7,7 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from contextlib import contextmanager, nullcontext
-from scoring import changes_v1, changes_v2, validate_scores
+from scoring import changes_v1, changes_v2, changes_v3, validate_scores
 
 AED = "AED"
 
@@ -27,13 +27,17 @@ LEGACY_START_RATINGS = {"D": 1.50, "D+": 2.25, "C": 2.75, "C+": 3.25,
 
 
 def level_for_rating(value):
-    # Match the two-decimal rating displayed to players at category boundaries.
-    value = round(value, 2)
+    # Match the three-decimal rating displayed to players at category boundaries.
+    value = round(value, 3)
     level = "D"
     for minimum, name in LEVEL_THRESHOLDS:
         if value + 1e-10 >= minimum:
             level = name
     return level
+
+
+def format_rating_delta(value):
+    return f"{value:+.3f}" if round(value, 3) else "0.000"
 
 
 class RuleError(Exception):
@@ -555,7 +559,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 raise RuleError("Другой администратор уже изменил счёт. Откройте результаты заново.")
             new_scoring = old_scoring
             if _live is not None:
-                new_scoring = {"version": 2, **_live}
+                new_scoring = {"version": old_scoring["version"] if old_scoring else 3, **_live}
             elif old_scoring and "guests" in old_scoring:
                 raise RuleError("Этот турнир ведётся раундами. Правьте итоги через раунды.")
             elif scoring is not None:
@@ -567,13 +571,13 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                     raise RuleError(str(exc)) from None
                 if computed is not None and computed != places:
                     raise RuleError("Итоговые места не совпадают с очками.")
-                version = old_scoring["version"] if old_scoring else 2
+                version = old_scoring["version"] if old_scoring else 3
                 new_scoring = {"version": version, "mode": scoring["mode"], "rows": scoring["rows"]}
             elif old_scoring:
                 if old_scoring["mode"] == "points" and places != saved:
                     raise RuleError("Для изменения мест заново введите итоговые очки.")
             elif not saved and places:
-                new_scoring = {"version": 2, "mode": "places", "rows": []}
+                new_scoring = {"version": 3, "mode": "places", "rows": []}
             if new_scoring != old_scoring:
                 c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (score_key, json.dumps(new_scoring)))
             c.execute("DELETE FROM event_results WHERE event_id=?", (eid,))
@@ -641,8 +645,9 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 config = json.loads(meta[0])
                 if config["version"] == 1:
                     changes = changes_v1(before, counts, config["mode"], config["rows"])
-                elif config["version"] == 2:
-                    changes = changes_v2({**before, **config.get("guests", {})}, counts, places, config["mode"], config["rows"])
+                elif config["version"] in (2, 3):
+                    scorer = changes_v3 if config["version"] == 3 else changes_v2
+                    changes = scorer({**before, **config.get("guests", {})}, counts, places, config["mode"], config["rows"])
                 else:
                     raise RuleError("Неизвестная версия рейтинга.")
             else:
@@ -735,11 +740,11 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             raise RuleError("Результат не найден.")
         row = rows[0]
         date = datetime.fromtimestamp(row["start"], ZoneInfo("Asia/Dubai")).strftime("%d.%m.%Y") if row["start"] else ""
-        delta = f"{row['delta']:+.2f}" if abs(row["delta"]) >= 0.005 else "0.00"
+        delta = format_rating_delta(row["delta"])
         title = "Итоги турнира обновлены 🎾" if updated else "Турнир завершён 🎾"
         return (f"{title}\n{date} · {row['format']}\n{row['court']}\n"
                 f"Ваше место: {row['place']} из {row['participants']}\n"
-                f"Рейтинг за турнир: {row['before_rating']:.2f} → {row['after_rating']:.2f} ({delta}) · {row['level']}")
+                f"Рейтинг за турнир: {row['before_rating']:.3f} → {row['after_rating']:.3f} ({delta}) · {row['level']}")
 
     def request_results(self, c, eid):
         admins = c.execute("SELECT value FROM settings WHERE key='result_admins'").fetchone()
