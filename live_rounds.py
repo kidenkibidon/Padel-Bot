@@ -140,6 +140,44 @@ class LiveRounds:
             self.audit(c,actor,"live_guest_added",[eid,guest])
             return f"g:{guest}"
 
+    def live_mexicano_proposal(self, eid, expected_revision, courts=None):
+        from core import RuleError
+        with self.db() as c:
+            state = self._live_edit(c, eid, expected_revision)
+            e = self._event(c, eid)
+            fmt = (e.get("format") or "").strip().casefold()
+            if fmt not in ("mexicano", "мексикано") or e["status"] not in ("published", "closed"):
+                raise RuleError("Автораспределение доступно для активного Mexicano.")
+            registered = self._live_confirmed(c, eid)
+            guests = {f"g:{r[0]}":r[1] for r in c.execute(
+                "SELECT id,rating FROM live_round_guests WHERE event_id=? AND signed_up=1", (eid,))}
+        # Rated guest placeholders that were entered only for scoring are not auto-enrolled.
+        ratings = {f"p:{uid}": self.rating_profile(uid)["rating"] for uid in sorted(registered)}
+        ratings.update(guests)
+        wanted = 4*courts if courts else len(ratings)
+        if not 4 <= wanted <= 24 or wanted % 4 or len(ratings) != wanted:
+            if courts:
+                raise RuleError(f"Для {courts} кортов нужно {wanted} игроков в составе, сейчас {len(ratings)}. "
+                                "Измените число кортов или распределите вручную.")
+            raise RuleError(f"Сейчас {len(ratings)} игроков. Для авто нужно от 4 до 24, по 4 на корт. "
+                            "Исправьте состав или распределите вручную.")
+        wins, last = {}, {}
+        for rd in state["rounds"]:
+            for match in rd["matches"]:
+                a,b=match["score_a"],match["score_b"]
+                for refs,x,y in ((match["a"],a,b),(match["b"],b,a)):
+                    for ref in refs:
+                        wins[ref]=wins.get(ref,0)+int(x>y)
+                        if rd["round_no"]==state["rounds"][-1]["round_no"]:
+                            last[ref]=int(x>y)
+        if state["rounds"]:
+            ranked = sorted(ratings, key=lambda ref: (-state["points"].get(ref,0),
+                            -wins.get(ref,0),-last.get(ref,0),-ratings[ref],ref))
+        else:
+            ranked = sorted(ratings,key=lambda ref:(-ratings[ref],ref))
+        return [dict(a=[a,c],b=[b,d],score_a=None,score_b=None)
+                for a,b,c,d in (ranked[i:i+4] for i in range(0,len(ranked),4))]
+
     def _live_confirmed(self,c,eid):
         return {r[0] for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status='confirmed'",(eid,))}
 
@@ -165,10 +203,18 @@ class LiveRounds:
             normalized.append(dict(a=a,b=b,score_a=x,score_b=y))
         return normalized
 
-    def live_save_round(self,actor,eid,round_no,matches,expected_revision):
+    def live_save_round(self,actor,eid,round_no,matches,expected_revision,*,auto_roster=None):
         from core import RuleError
         with self.db() as c:
             data = self._live_edit(c,eid,expected_revision)
+            if auto_roster is not None:
+                expected = {f"p:{uid}" for uid in self._live_confirmed(c,eid)}
+                expected.update(f"g:{r[0]}" for r in c.execute(
+                    "SELECT id FROM live_round_guests WHERE event_id=? AND signed_up=1",(eid,)))
+                used = {ref for m in matches for ref in m["a"]+m["b"]}
+                if set(auto_roster) != expected or used != expected:
+                    from core import RuleError
+                    raise RuleError("Состав изменился. Откройте следующий раунд и распределите заново.")
             if type(round_no) is not int or not 1 <= round_no <= min(60,len(data["rounds"])+1):
                 raise RuleError("Сохраняйте раунды по порядку; максимум 60.")
             allowed = {f"p:{uid}" for uid in self._live_confirmed(c,eid)} | {f"g:{row['id']}" for row in data["guests"]}

@@ -20,6 +20,35 @@ class LiveRoundUI:
         return any(word in (event.get("format") or "").casefold()
                    for word in ("americano", "mexicano", "американо", "мексикано"))
 
+    @staticmethod
+    def is_mexicano(event):
+        return (event.get("format") or "").strip().casefold() in ("mexicano","мексикано")
+
+    def mexicano_settings(self,eid):
+        return self.s.get_setting(f"mexicano_settings:{eid}", {"courts":0,"points":0})
+
+    def live_standings(self,uid,eid):
+        self.admin(uid)
+        d=self.s.live_rounds(eid)
+        names=self.live_names(eid,d,include_history=True)
+        stats={}
+        for rd in d["rounds"]:
+            for m in rd["matches"]:
+                a,b=m["score_a"],m["score_b"]
+                for side,x,y in (("a",a,b),("b",b,a)):
+                    for ref in m[side]:
+                        n=stats.setdefault(ref,[0,0,0,0])
+                        n[0 if x>y else 1 if x<y else 2]+=1
+                        n[3]+=x-y
+        rows=[]
+        for ref,place in sorted(d["places"].items(),key=lambda p:(p[1],names.get(p[0],""),p[0]))[:48]:
+            w,l,t,diff=stats[ref]
+            rows.append(f"{place}. {html.escape(names.get(ref,'Игрок'))} · {d['points'][ref]} очк. · {w}-{l}-{t} · {diff:+d}")
+        self.send(uid,f"<b>Текущая таблица T-{eid:05d}</b>\nОчки · победы-поражения-ничьи · разница\n"
+                  + ("\n".join(rows) if rows else "Пока нет сыгранных раундов.")
+                  + "\nЭто очки турнира, не изменение клубного рейтинга.",
+                  key([[("К раундам",f"lr_hub:{eid}")]]))
+
     def live_names(self, eid, data, round_no=None, include_history=False):
         played = {ref for round_ in data["rounds"]
                   if include_history or round_["round_no"] == round_no
@@ -44,6 +73,10 @@ class LiveRoundUI:
                    for i in range(0, len(rows), 4)]
         if len(rows) < 60:
             buttons.append([("Следующий раунд", f"lr_open:{eid}:{len(rows)+1}")])
+        if rows:
+            buttons.append([("Текущая таблица",f"lr_table:{eid}")])
+        if self.is_mexicano(e) and e["status"] in ("published","closed"):
+            buttons.append([("Корты и очки",f"lr_config:{eid}")])
         if len(rows) >= 5:
             buttons.append([("Проверить и пересчитать" if state["finalized"] else "Проверить и завершить",
                              f"lr_finish:{eid}")])
@@ -81,7 +114,8 @@ class LiveRoundUI:
                 sides = [" + ".join(html.escape(roster.get(ref, "Игрок вне состава")) for ref in match[side]) for side in ("a","b")]
                 x, y = match["score_a"], match["score_b"]
                 a, b = chr(65+2*i), chr(66+2*i)
-                text += f"\n{i+1}. {a}: {sides[0]} / {b}: {sides[1]} — {x}:{y}"
+                score=f"{x}:{y}" if x is not None and y is not None else "счёт не введён"
+                text += f"\nКорт {i+1}. {a}: {sides[0]} / {b}: {sides[1]} · {score}"
                 if mode == "round":
                     rows.append([(f"Корт {i+1}: счёт", f"{prefix}:score:{i}"),
                                  ("Состав", f"{prefix}:team:{i}"), ("Убрать", f"{prefix}:drop:{i}")])
@@ -94,14 +128,20 @@ class LiveRoundUI:
                 if len(form["matches"]) < 6:
                     rows.append([("Добавить корт", f"{prefix}:team:{len(form['matches'])}")])
                 rows.append([("Вставить раунд", f"{prefix}:paste"), ("ИГРОК · добавить гостя", f"{prefix}:guest")])
-                if form["matches"]:
+                if form["is_new"] and not form["matches"] and self.is_mexicano(self.s.event(eid)):
+                    rows.insert(0,[("Предложить пары",f"{prefix}:mexicano")])
+                if form["matches"] and all(m["score_a"] is not None for m in form["matches"]):
                     rows.append([("Проверить раунд", f"{prefix}:review")])
+                if form.get("auto_roster") and not any(m["score_a"] is not None for m in form["matches"]):
+                    rows.append([("Распределить вручную",f"{prefix}:manual")])
         elif mode == "team":
             selected = form["selected"]
             index = form["court"]
             team = chr(65+2*index+(len(selected)//2))
             used = {ref for i,m in enumerate(form["matches"]) if i != index for ref in m["a"]+m["b"]}
-            choices = [(ref, name) for ref,name in roster.items() if ref not in selected and ref not in used]
+            allowed = set(form.get("auto_roster") or roster)
+            choices = [(ref, name) for ref,name in roster.items()
+                       if ref in allowed and ref not in selected and ref not in used]
             page = max(0, min(form.get("page",0), max(0,(len(choices)-1)//8)))
             text += f"\n<i>Корт {index+1}, команда {team}: выберите игрока {len(selected)%2+1}/2.</i>"
             if selected:
@@ -116,8 +156,17 @@ class LiveRoundUI:
                 rows.append(nav)
             rows.append([("ИГРОК · добавить гостя", f"{prefix}:guest"),
                          ("Начать выбор заново", f"{prefix}:team:{index}")])
+        elif mode == "config":
+            saved=self.mexicano_settings(eid)
+            text = (f"<b>Корты и очки · T-{eid:05d}</b>\n"
+                    f"Сейчас: корты {saved['courts'] or 'авто'}, очки {saved['points'] or 'без лимита'}.\n"
+                    "Введите два числа: например <code>3 21</code> для трёх кортов и 21 очка в сумме. "
+                    "<code>0 0</code> — авто по составу, без лимита очков. "
+                    "Настройка действует только на новые предложенные раунды.")
         elif mode == "score":
             text += f"\nВведите счёт корта {form['court']+1}: например 14:10. Слева первая команда."
+            if form.get("point_limit"):
+                text += f" Сумма очков должна быть {form['point_limit']}."
         elif mode == "guest":
             text += "\nВведите имя и числовой рейтинг гостя: <code>Анна | 3.50</code>. Гость появится во всех раундах этого турнира."
         elif mode == "paste":
@@ -131,7 +180,7 @@ class LiveRoundUI:
                      "\n\n" + "\n".join(roster_lines[:48]))
             if len(roster_lines) > 48:
                 text += "\n… для остальных игроков используйте выбор на корте."
-        if mode not in ("round", "review"):
+        if mode not in ("round", "review", "config"):
             rows.append([("Назад к раунду", f"{prefix}:back")])
         rows.append([("Выйти без сохранения раунда", f"{prefix}:exit")])
         self.s.session(uid, form)
@@ -162,6 +211,16 @@ class LiveRoundUI:
                 return self.live_hub(uid,eid)
             if action == "lr_open":
                 return self.live_open(uid,eid,int(parts[2]))
+            if action == "lr_table":
+                return self.live_standings(uid,eid)
+            if action == "lr_config":
+                event=self.s.event(eid)
+                if not self.is_mexicano(event) or event["status"] not in ("published","closed"):
+                    raise RuleError("Изменение доступно только в активном Mexicano.")
+                self.pause_wizard(uid)
+                d=self.s.live_rounds(eid)
+                return self.live_render(uid,dict(kind="live_round",eid=eid,round_no=len(d["rounds"])+1,
+                                        matches=[],is_new=True,version=d["revision"],mode="config"))
             if action == "lr_finish":
                 return self.live_finish_prompt(uid,eid)
             if action == "lr_final":
@@ -175,11 +234,26 @@ class LiveRoundUI:
         if a == "exit":
             return self.live_hub(uid,eid)
         if a in ("save", "save_next") and mode == "review":
-            self.s.live_save_round(uid,eid,form["round_no"],form["matches"],form["version"])
+            if any(m["score_a"] is None for m in form["matches"]):
+                raise RuleError("Сначала введите результаты всех предложенных кортов.")
+            self.s.live_save_round(uid,eid,form["round_no"],form["matches"],form["version"],
+                                   auto_roster=form.get("auto_roster"))
             if a == "save_next" and form["is_new"] and form["round_no"] < 5:
                 return self.live_open(uid,eid,form["round_no"]+1)
             return self.live_hub(uid,eid,f"Раунд {form['round_no']} сохранён.")
-        if a in ("score","team","drop"):
+        if a == "mexicano" and mode == "round" and form["is_new"] and not form["matches"]:
+            cfg=self.mexicano_settings(eid)
+            form["matches"]=self.s.live_mexicano_proposal(eid,form["version"],cfg["courts"])
+            form["auto_roster"]=[ref for m in form["matches"] for ref in m["a"]+m["b"]]
+            form["point_limit"]=cfg["points"]
+        elif a == "manual" and mode == "round" and form.get("auto_roster") and not any(
+                m["score_a"] is not None for m in form["matches"]):
+            form["matches"]=[]
+            form.pop("auto_roster",None)
+            form.pop("point_limit",None)
+        elif a in ("score","team","drop"):
+            if a == "drop" and form.get("auto_roster"):
+                raise RuleError("Чтобы убрать корт, выйдите без сохранения и откройте ручной ввод.")
             i = int(parts[3])
             if not 0 <= i <= len(form["matches"]) or (i == len(form["matches"]) and (a != "team" or i >= 6)):
                 raise RuleError("Корт не найден.")
@@ -194,7 +268,8 @@ class LiveRoundUI:
         elif a == "pick" and mode == "team":
             ref = ":".join(parts[3:])
             data = self.s.live_rounds(eid)
-            if ref not in self.live_names(eid,data,form["round_no"]) or ref in form["selected"] or any(
+            if (form.get("auto_roster") and ref not in form["auto_roster"]) or (
+                    ref not in self.live_names(eid,data,form["round_no"])) or ref in form["selected"] or any(
                     ref in m["a"]+m["b"] for i,m in enumerate(form["matches"]) if i!=form["court"]):
                 raise RuleError("Этот игрок недоступен для выбора.")
             form["selected"].append(ref)
@@ -206,6 +281,8 @@ class LiveRoundUI:
         elif a == "guest" and mode in ("team","round"):
             form.update(mode="guest", return_mode=mode)
         elif a in ("paste","review") and mode == "round":
+            if a=="review" and any(m["score_a"] is None for m in form["matches"]):
+                raise RuleError("Сначала введите результаты всех предложенных кортов.")
             form["mode"] = a
         elif a == "back":
             form["mode"] = "round"
@@ -220,7 +297,14 @@ class LiveRoundUI:
         if form["version"] != data["revision"]:
             raise RuleError("Раунды изменились. Откройте форму заново.")
         roster = self.live_names(eid,data,form["round_no"])
-        if mode == "guest":
+        if mode == "config":
+            values=re.fullmatch(r"([0-6])\s+([0-9]{1,3})",text.strip())
+            if not values:
+                raise RuleError("Введите число кортов от 0 до 6 и лимит очков, например 3 21.")
+            courts,points=map(int,values.groups())
+            self.s.setting(f"mexicano_settings:{eid}", {"courts":courts,"points":points})
+            return self.live_hub(uid,eid,"Настройки следующих раундов сохранены.")
+        elif mode == "guest":
             name, delimiter, rating = text.partition("|")
             try:
                 number = float(rating.strip().replace(",", "."))
@@ -236,6 +320,7 @@ class LiveRoundUI:
             if not parsed:
                 raise RuleError("Введите счёт, например 14:10.")
             match = self.live_match(form["selected"], parsed.groups())
+            self.live_check_points(form,match)
             index = form["court"]
             form["matches"][index:index+1] = [match]
             form["mode"] = "round"
@@ -252,14 +337,25 @@ class LiveRoundUI:
                 if any(ref not in roster or ref in seen for ref in refs):
                     raise RuleError("Проверьте номера: игрока нельзя записать дважды в один раунд.")
                 match = self.live_match(refs,cells[4:])
+                if len(set(refs) | seen) != len(seen)+4:
+                    raise RuleError("Игрока нельзя указать дважды.")
+                self.live_check_points(form,match)
                 matches.append(match)
                 seen.update(refs)
             if not 1 <= len(matches) <= 6:
                 raise RuleError("Укажите от 1 до 6 кортов.")
+            if form.get("auto_roster") and set(form["auto_roster"]) != seen:
+                raise RuleError("Состав не совпадает с предложенным. Начните новый раунд вручную, чтобы изменить число игроков.")
             form.update(mode="review",matches=matches)
         else:
             raise RuleError("Выберите действие кнопкой.")
         self.live_render(uid,form)
+
+    @staticmethod
+    def live_check_points(form,match):
+        limit=form.get("point_limit")
+        if limit and match["score_a"]+match["score_b"]!=limit:
+            raise RuleError(f"Сумма очков должна быть {limit}. Проверьте счёт.")
 
     @staticmethod
     def live_match(refs, values):

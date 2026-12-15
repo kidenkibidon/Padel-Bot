@@ -1796,7 +1796,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         a = p[0]
         if a in ("courts", "court_add", "court_open", "court_edit", "court_use", "court_form"):
             self.court_callback(uid, p)
-        elif a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final"):
+        elif a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final", "lr_table", "lr_config"):
             self.live_callback(uid, p)
         elif a == "admin":
             self.admin_menu(uid)
