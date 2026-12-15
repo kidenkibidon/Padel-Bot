@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import os
+import secrets
 import signal
 import sqlite3
 import time
@@ -126,9 +127,9 @@ class App:
             rows.append([("Админка", "admin")])
         return self.send(uid, "🎾 <b>PADEL ESCAPE</b>\nВыберите действие:", kb(rows))
 
-    def card_text(self, e):
+    def card_text(self, e, entries=None):
         raw = json.loads(e["data"])
-        entries = self.s.entries(e["id"])
+        entries = self.s.entries(e["id"]) if entries is None else entries
         n = sum(r["status"] == "confirmed" for r in entries)
         reserved = sum(r["status"] == "offered" for r in entries)
         waiting = sum(r["status"] in ("ready", "unsure", "offered") for r in entries)
@@ -326,7 +327,7 @@ class App:
             self.send(uid, self.card_text(e))
             self.send(uid, self.results_text(eid, places), kb([
                 [(label, f"complete:{eid}")],
-                [("Игроки / оплаты", f"participants:{eid}:0"), ("Копировать", f"copy:{eid}")],
+                [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
                 [("Завершённые турниры", "completed_events")]]))
             return
         entries = self.s.entries(eid)
@@ -342,7 +343,7 @@ class App:
                   f"\nОплаты вне основного состава для проверки: {other_paid}",
                   kb([
                       [("Предпросмотр", f"preview:{eid}"), ("Редактировать", f"edit:{eid}")],
-                      [("Игроки / оплаты", f"participants:{eid}:0"), ("Копировать", f"copy:{eid}")],
+                      [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
                       [("Опубликовать", f"publish:{eid}"), ("Закрыть запись", f"close:{eid}")],
                       [("Завершить", f"complete:{eid}"), ("Отменить турнир", f"cancel_event:{eid}")],
                       [("Рассылка игрокам", f"broadcast_event:{eid}"), ("Закрепить", f"pin:{eid}")],
@@ -680,6 +681,124 @@ class App:
             session["index"] += 1
         self.wizard_prompt(uid, session, preserve_token=action in ("level", "included"))
 
+    def repeat_prompt(self, uid, session):
+        token = secrets.token_hex(4)
+        session["token"] = token
+        prefix = f"rep:{token}"
+        step = session["step"]
+        if step == "date":
+            text = ("🔁 <b>Повторить турнир</b>\nВыберите дату по Дубаю или введите вручную. "
+                    "Игроки, очередь, оплаты и результаты не переносятся.")
+            today = datetime.fromtimestamp(self.s.clock(), TZ).date()
+            days = [today + timedelta(days=i) for i in range(14)]
+            short = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+            buttons = [(f"{d:%d.%m} {short[d.weekday()]}", f"{prefix}:day:{d:%Y-%m-%d}") for d in days]
+            rows = [buttons[i:i+3] for i in range(0, len(buttons), 3)]
+            rows.append([("Ввести вручную", f"{prefix}:manual")])
+        elif step == "manual":
+            text = "Введите дату и время начала по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ."
+            rows = [[("Назад к выбору даты", f"{prefix}:back")]]
+        elif step == "time":
+            date = datetime.strptime(session["date"], "%Y-%m-%d")
+            old_time = session["old_time"]
+            text = f"Дата: <b>{date:%d.%m.%Y}</b> · Дубай. Введите время начала (ЧЧ:ММ)."
+            rows = []
+            old_dt = datetime.strptime(f"{date:%d.%m.%Y} {old_time}", "%d.%m.%Y %H:%M")
+            if old_dt.replace(tzinfo=TZ).timestamp() > self.s.clock():
+                rows.append([(f"Как в исходном турнире: {old_time}", f"{prefix}:same_time")])
+            rows.append([("Назад к выбору даты", f"{prefix}:back")])
+        else:
+            data = session["data"]
+            card = {**data, "id": "новый", "status": "draft", "data": json.dumps(data)}
+            text = "<b>Предпросмотр · ещё не опубликовано</b>\n\n" + self.card_text(card, entries=[])
+            text += "\n\nИгроки, очередь, оплаты и результаты не перенесены."
+            if data.get("photo"):
+                text += "\nФото будет взято из исходного турнира."
+            if session.get("cutoff_changed"):
+                text += "\nСтарый интервал закрытия уже прошёл для этой даты. Запись будет открыта до начала игры."
+            rows = [[("Опубликовать в группе", f"{prefix}:publish")],
+                    [("Сохранить черновик для правок", f"{prefix}:save")],
+                    [("Изменить дату / время", f"{prefix}:back")]]
+        rows.append([("Отмена", f"{prefix}:cancel")])
+        self.s.session(uid, session)
+        mid = session.get("prompt_mid")
+        if mid:
+            try:
+                self.edit("editMessageText", chat_id=uid, message_id=mid, text=text,
+                          parse_mode="HTML", reply_markup=kb(rows))
+                return
+            except APIError as exc:
+                if exc.code != 400:
+                    raise
+        result = self.send(uid, text, kb(rows))
+        session["prompt_mid"] = result["message_id"]
+        self.s.session(uid, session)
+
+    def repeat_set_start(self, uid, session, text):
+        if session["step"] not in ("date", "manual", "time"):
+            raise RuleError("Проверьте карточку или выберите «Изменить дату / время».")
+        if session["step"] == "time" and len(text) <= 5:
+            date = datetime.strptime(session["date"], "%Y-%m-%d")
+            text = f"{date:%d.%m.%Y} {text}"
+        start = self.parse_field("start", {"text": text}, {})
+        data = session["data"]
+        deadline = start - session["cutoff_gap"]
+        session["cutoff_changed"] = deadline <= self.s.clock()
+        data.update(start=start, close_at=start if session["cutoff_changed"] else deadline)
+        self.s.validate(data)
+        session["step"] = "preview"
+        self.repeat_prompt(uid, session)
+
+    def repeat_callback(self, uid, parts):
+        self.admin(uid)
+        session = self.s.session(uid)
+        if not session or session.get("kind") != "repeat" or session.get("token") != parts[1]:
+            raise RuleError("Эта кнопка устарела. Используйте последнюю карточку повтора.")
+        action = parts[2]
+        step = session["step"]
+        if action == "cancel":
+            self.s.session(uid, clear=True)
+            self.send(uid, "Повтор отменён.")
+            return
+        if action in ("publish", "save") and step == "preview":
+            data = session["data"]
+            if action == "publish":
+                if data["close_at"] <= self.s.clock():
+                    raise RuleError("Время закрытия записи уже прошло. Выберите новую дату / время.")
+                self.ensure_group_admin()
+            eid = self.s.save_event(uid, data)
+            # Polling serializes callbacks. Consume the preview before the next
+            # Telegram call, so tapping confirmation twice cannot create a duplicate.
+            self.s.session(uid, clear=True)
+            if action == "publish":
+                self.s.publish(uid, eid)
+                self.send(uid, f"Турнир №{eid} опубликован. Карточка отправляется в группу.")
+            else:
+                self.send(uid, f"Турнир №{eid} сохранён как черновик. В группу ничего не отправлено.")
+                self.admin_event(uid, eid)
+            return
+        if action == "back" and step != "date":
+            session["step"] = "date"
+        elif action == "manual" and step == "date":
+            session["step"] = "manual"
+        elif action == "day" and step == "date":
+            day = datetime.strptime(parts[3], "%Y-%m-%d").date()
+            today = datetime.fromtimestamp(self.s.clock(), TZ).date()
+            if not 0 <= (day - today).days < 14:
+                raise RuleError("Дата устарела. Введите новую дату вручную.")
+            session.update(step="time", date=parts[3])
+        elif action == "same_time" and step == "time":
+            self.repeat_set_start(uid, session, session["old_time"])
+            return
+        else:
+            raise RuleError("Кнопка не относится к текущему шагу.")
+        self.repeat_prompt(uid, session)
+
+    def ensure_group_admin(self):
+        member = self.api.call("getChatMember", chat_id=self.group_id(), user_id=self.bot_id)
+        if member["status"] not in ("administrator", "creator"):
+            raise RuleError("Дайте боту права администратора в подключённой группе.")
+
     def parse_field(self, key, message, data):
         text = message.get("text", "").strip()
         if text == "=" and key in data:
@@ -890,6 +1009,8 @@ class App:
             session["data"][key] = value
             session["index"] += 1
             self.wizard_prompt(uid, session)
+        elif kind == "repeat":
+            self.repeat_set_start(uid, session, text)
         elif kind == "copy":
             source = self.s.event(session["eid"])
             new_start = self.parse_field("start", m, {})
@@ -1046,6 +1167,8 @@ class App:
         self.api.call("answerCallbackQuery", callback_query_id=q["id"])
         if action == "wiz":
             self.wizard_callback(uid, parts)
+        elif action == "rep":
+            self.repeat_callback(uid, parts)
         elif action == "menu":
             self.menu(uid)
         elif action in ("events", "mine", "waiting"):
@@ -1133,10 +1256,7 @@ class App:
             self.wizard_prompt(uid, {"kind": "wizard", "index": min(11, self.s.get_setting(f"draft_step:{e['id']}", 0)) if e["status"] == "draft" else 0, "eid": e["id"], "data": json.loads(e["data"])})
         elif a == "publish":
             eid = int(p[1])
-            group = self.group_id()
-            member = self.api.call("getChatMember", chat_id=group, user_id=self.bot_id)
-            if member["status"] not in ("administrator", "creator"):
-                raise RuleError("Дайте боту права администратора в подключённой группе.")
+            self.ensure_group_admin()
             self.s.publish(uid, eid)
             self.send(uid, "Турнир опубликован. Карточка отправляется в группу.")
         elif a == "complete":
@@ -1170,6 +1290,17 @@ class App:
             status = {"close": "closed", "complete": "completed", "cancel_event": "cancelled"}[p[2]]
             self.s.change_status(uid, int(p[1]), status)
             self.admin_event(uid, int(p[1]))
+        elif a == "repeat":
+            source = self.s.event(int(p[1]))
+            if source["status"] not in ("published", "closed", "completed", "cancelled") or not source["start"]:
+                raise RuleError("Этот турнир нельзя повторить. Для черновика используйте «Копировать турнир».")
+            self.pause_wizard(uid)
+            raw = json.loads(source["data"])
+            data = {key: raw[key] for key, _ in FIELDS
+                    if key not in ("start", "close_at") and key in raw and raw[key] is not None}
+            self.repeat_prompt(uid, {"kind": "repeat", "step": "date", "data": data,
+                                     "old_time": datetime.fromtimestamp(source["start"], TZ).strftime("%H:%M"),
+                                     "cutoff_gap": max(0, source["start"] - source["close_at"])})
         elif a == "copy":
             self.pause_wizard(uid)
             source = self.s.event(int(p[1]))
@@ -1450,12 +1581,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
-
-

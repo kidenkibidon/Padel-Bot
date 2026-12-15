@@ -412,6 +412,104 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(data["court"], self.data["court"])
         self.assertEqual(self.s.entry(self.eid, 1)["paid"], 1)
 
+
+    def repeat_click(self, data, uid=999, private=True):
+        self.app.handle({"callback_query": {"id": "test", "data": data,
+                        "from": {"id": uid, "first_name": "Test"},
+                        "message": {"message_id": 42,
+                                    "chat": {"id": uid if private else -123,
+                                             "type": "private" if private else "supergroup"}}}})
+
+    def repeat_text(self, text):
+        self.app.handle({"message": {"from": {"id": 999, "first_name": "Test"}, "text": text,
+                                     "chat": {"id": 999, "type": "private"}}})
+
+    def repeat_buttons(self):
+        for method, payload in reversed(self.api.calls):
+            if method in ("sendMessage", "editMessageText") and payload.get("reply_markup"):
+                buttons = payload["reply_markup"]["inline_keyboard"]
+                return {button["text"]: button["callback_data"] for row in buttons for button in row}
+        self.fail("No interactive message")
+
+    def test_repeat_completed_tournament_is_private_until_confirmed(self):
+        self.fill()
+        self.s.paid(999, self.eid, 1, True)
+        self.now = self.data["start"] + self.data["duration"] * 60 + 1
+        self.s.save_results(999, self.eid, {n: n for n in range(1, 5)}, set(range(1, 5)), {})
+        player_before = self.s.rating_profile(1)
+        self.app.refresh()
+        self.api.calls.clear()
+
+        self.repeat_click(f"ae:{self.eid}")
+        self.repeat_click(self.repeat_buttons()["Повторить турнир"])
+        dates = [action for action in self.repeat_buttons().values() if ":day:" in action]
+        self.assertEqual(len(dates), 14)
+        self.repeat_click(dates[2])
+        same = next(action for text, action in self.repeat_buttons().items() if "Как в исходном" in text)
+        self.repeat_click(same)
+        preview = self.repeat_buttons()
+        self.assertEqual(len(self.s.events()), 1)
+        self.assertTrue(any(method == "editMessageText" and "Предпросмотр" in call["text"] and
+                            "Court &amp; Club" in call["text"] for method, call in self.api.calls))
+        self.assertTrue(all(call.get("chat_id") in (999, None) for _, call in self.api.calls))
+
+        self.repeat_click(preview["Опубликовать в группе"])
+        self.repeat_click(preview["Опубликовать в группе"])  # stale/replayed callback
+        latest = self.s.events()[-1]
+        self.assertEqual(len(self.s.events()), 2)
+        self.assertEqual(latest["status"], "published")
+        self.assertEqual(latest["start"] - latest["close_at"], 3600)
+        self.assertEqual(latest["photo"], "file123")
+        self.assertEqual(latest["price"], 15000)
+        self.assertEqual(latest["levels"], ["C"])
+        self.assertEqual(self.s.entries(latest["id"]), [])
+        self.assertEqual(self.s.results(latest["id"]), {})
+        self.assertEqual(self.s.results(self.eid), {n: n for n in range(1, 5)})
+        self.assertEqual(self.s.entry(self.eid, 1)["paid"], 1)
+        self.assertEqual(self.s.rating_profile(1), player_before)
+        self.app.refresh()
+        group_cards = [(method, call) for method, call in self.api.calls
+                       if call.get("chat_id") == -123 and method in ("sendMessage", "sendPhoto")]
+        # The existing publisher sends the normal photo + roster, not private setup messages.
+        self.assertEqual([method for method, _ in group_cards], ["sendPhoto", "sendMessage"])
+
+    def test_repeat_manual_date_validation_private_cancel_and_save_draft(self):
+        self.repeat_click(f"repeat:{self.eid}", uid=1)
+        self.assertIsNone(self.s.session(1))
+        self.repeat_click(f"repeat:{self.eid}", private=False)
+        self.assertIsNone(self.s.session(999))
+        self.repeat_click(f"repeat:{self.eid}")
+        self.repeat_click(self.repeat_buttons()["Ввести вручную"])
+        self.repeat_text("01.01.2000 07:30")
+        self.assertEqual(self.s.session(999)["step"], "manual")
+        self.repeat_text("27.12.2030 18:30")
+        self.assertEqual(self.s.session(999)["step"], "preview")
+        self.repeat_click(self.repeat_buttons()["Отмена"])
+        self.assertIsNone(self.s.session(999))
+        self.assertEqual(len(self.s.events()), 1)
+
+        self.repeat_click(f"repeat:{self.eid}")
+        self.repeat_text("27.12.2030 18:30")
+        self.repeat_click(self.repeat_buttons()["Сохранить черновик для правок"])
+        latest = self.s.events()[-1]
+        self.assertEqual(latest["status"], "draft")
+        self.assertEqual(self.s.entries(latest["id"]), [])
+        self.assertEqual(self.s.event(self.eid)["start"], self.data["start"])
+        self.assertFalse(any(call.get("chat_id") == -123 for _, call in self.api.calls))
+
+    def test_repeat_same_day_recalculates_expired_cutoff_and_warns(self):
+        from datetime import datetime
+        from bot import TZ
+
+        self.repeat_click(f"repeat:{self.eid}")
+        soon = datetime.fromtimestamp(self.now + 900, TZ)
+        self.repeat_text(soon.strftime("%d.%m.%Y %H:%M"))
+        session = self.s.session(999)
+        self.assertEqual(session["data"]["close_at"], session["data"]["start"])
+        self.assertTrue(any(method == "editMessageText" and "Запись будет открыта до начала игры" in call["text"]
+                            for method, call in self.api.calls))
+        self.assertEqual(len(self.s.events()), 1)
+
     def test_publish_without_optional_fields_and_photo_refresh(self):
         data = {k:v for k,v in self.data.items() if k not in ("photo", "included", "location", "price", "currency", "close_at", "levels")}
         eid = self.s.save_event(999, data)
@@ -1078,12 +1176,3 @@ class DomainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
-
-
-
-
-
-
