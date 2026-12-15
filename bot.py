@@ -1246,6 +1246,15 @@ class App(LiveRoundUI, CourtCatalogUI):
                     if exists:
                         raise RuleError("Уже есть опубликованные карточки в другой группе. Перенос требует отдельной настройки.")
                 self.s.setting("group_id", chat)
+                try:
+                    configure_group_commands(self.api, chat)
+                except APIError as exc:
+                    LOG.warning("Could not set group command scope: %s", exc)
+                if old and int(old) != chat:
+                    try:
+                        self.api.call("deleteMyCommands", scope={"type": "chat", "chat_id": int(old)})
+                    except APIError as exc:
+                        LOG.warning("Could not remove old group command scope: %s", exc)
                 self.registration_post(chat)
             elif cmd == "/tournaments" and int(self.s.get_setting("group_id", self.group) or 0) == chat:
                 if self.s.user(uid).get("private_started"):
@@ -1976,7 +1985,7 @@ class App(LiveRoundUI, CourtCatalogUI):
 
     @staticmethod
     def level_chat_tag(level):
-        return f"{level} подтверждён"
+        return f"[{level}] ✓"
 
     def ensure_chat_tag_right(self, group):
         bot = self.api.call("getChatMember", chat_id=group, user_id=self.bot_id)
@@ -2114,6 +2123,13 @@ def configure_private_commands(api):
     api.call("deleteMyCommands", scope={"type": "default"})
 
 
+def configure_group_commands(api, chat):
+    api.call("setMyCommands", scope={"type": "chat", "chat_id": chat}, commands=[
+        {"command": "tournaments", "description": "Ближайшие турниры · ответ в личку"},
+        {"command": "rating", "description": "Рейтинг · ответ в личку"},
+    ])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="Validate local configuration without Telegram connection")
@@ -2156,6 +2172,10 @@ def main():
         LOG.warning("Could not set private command scope: %s", exc)
     bound = store.get_setting("group_id", group)
     if bound:
+        try:
+            configure_group_commands(api, int(bound))
+        except (APIError, ValueError) as exc:
+            LOG.warning("Could not set group command scope: %s", exc)
         try:
             app.registration_post(int(bound), allow_create=False)
         except (APIError, ValueError) as exc:
