@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from core import RuleError, Store, level_for_rating
-from bot import App, APIError, FIELDS, telegram_length, configure_private_commands
+from bot import App, APIError, FIELDS, telegram_length, configure_private_commands, configure_group_commands
 
 
 class FakeAPI:
@@ -970,6 +970,8 @@ class DomainTests(unittest.TestCase):
         buttons = posts[0]["reply_markup"]["inline_keyboard"]
         self.assertEqual(buttons[0][0], {"text":"Открыть бота","url":"https://t.me/padel_escape_bot?start=menu"})
         self.assertEqual(sum(m == "pinChatMessage" for m,p in self.api.calls), 1)
+        self.assertTrue(any(m == "setMyCommands" and p["scope"] == {"type": "chat", "chat_id": -123}
+                            for m, p in self.api.calls))
         self.assertTrue(any(m=="editMessageText" and p["chat_id"]==-123 for m,p in self.api.calls))
         self.assertEqual(self.s.user(1)["level"], "C")
 
@@ -1001,6 +1003,13 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.get_setting("registration_post:-123"),42)
         self.assertTrue(any(m=="editMessageText" and p["message_id"]==42 for m,p in self.api.calls))
         self.assertFalse(any(m in ("sendMessage","pinChatMessage") for m,p in self.api.calls))
+
+    def test_group_menu_is_scoped_to_bound_chat_and_has_no_admin_commands(self):
+        configure_group_commands(self.api, -123)
+        method, request = self.api.calls[-1]
+        self.assertEqual(method, "setMyCommands")
+        self.assertEqual(request["scope"], {"type": "chat", "chat_id": -123})
+        self.assertEqual([item["command"] for item in request["commands"]], ["tournaments", "rating"])
 
     def test_commands_live_in_private_menu_and_group_tournaments_are_private(self):
         configure_private_commands(self.api)
@@ -1802,7 +1811,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(state["existing"],"Личный тег")
         state["existing"] = ""
         self.repeat_click(apply)
-        self.assertEqual(state["existing"],"C подтверждён")
+        self.assertEqual(state["existing"],"[C] ✓")
         self.assertTrue(self.s.roster_level_tag(-123,1))
         self.s.change_player_level(999,1,"B","switch")
         self.app.clean_stale_level_tags()
