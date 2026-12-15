@@ -436,6 +436,56 @@ class DomainTests(unittest.TestCase):
         with self.assertRaises(RuleError):
             self.s.trash_draft(999, self.eid)
 
+    def test_score_points_ties_via_private_telegram_entry(self):
+        updated = dict(self.data, capacity=12)
+        self.s.save_event(999, updated, self.eid)
+        for uid in range(1, 13):
+            self.s.join(self.eid, uid, "go")
+        self.repeat_click(f"complete:{self.eid}")
+        self.repeat_click(self.repeat_buttons()["Итоговые очки"])
+        totals = (90,87,82,82,79,74,70,67,64,61,60,56)
+        self.repeat_text("\n".join(f"{i} {n}" for i,n in enumerate(totals,1)))
+        self.assertEqual(self.s.results(self.eid), {})
+        self.repeat_click(self.repeat_buttons()["Подтвердить результаты"])
+        places = self.s.results(self.eid)
+        self.assertEqual((places[3], places[4], places[5]), (3,3,5))
+        self.assertEqual(self.s.get_setting(f"event_scoring:{self.eid}")["version"], 1)
+        self.assertEqual(self.s.rating_profile(4)["rated_events"], 1)
+
+    def test_scoring_v1_rounds_strength_margin_and_cap(self):
+        from scoring import changes_v1, validate_scores
+        even = {1:3.0, 2:3.0, 3:3.0, 4:3.0}
+        narrow = [[1,2,3,4,11,10]]
+        wide = [[1,2,3,4,11,0]]
+        with self.assertRaises(ValueError):
+            validate_scores("rounds", [[1,1,3,4,11,0]], even)
+        self.assertGreater(changes_v1(even, {}, "rounds", wide)[1], changes_v1(even, {}, "rounds", narrow)[1])
+        self.assertGreater(changes_v1(even, {}, "rounds", wide)[1], changes_v1(even, {1:8}, "rounds", wide)[1])
+        strong = {1:3.0,2:4.0,3:3.0,4:3.0}
+        self.assertLess(changes_v1(strong, {}, "rounds", wide)[1], changes_v1(even, {}, "rounds", wide)[1])
+        self.assertTrue(all(abs(v) <= .20 for v in changes_v1(strong, {}, "rounds", wide).values()))
+
+    def test_rounds_saved_and_later_replay_keeps_legacy_formula(self):
+        self.fill()
+        places = {1:1, 2:1, 3:3, 4:3}
+        self.s.save_results(999, self.eid, places, places, {})
+        old = self.s.event_rating_changes(self.eid)
+        data = dict(self.data, start=self.data["start"]+3600, close_at=self.data["close_at"]+3600)
+        later = self.s.save_event(999, data)
+        self.s.publish(999, later)
+        for u in places:
+            self.s.join(later, u, "go")
+        self.repeat_click(f"complete:{later}")
+        self.repeat_click(self.repeat_buttons()["Счёт раундов / пар"])
+        ids = self.s.session(999)["participants"]
+        self.repeat_text("1 2 3 4 11 5")
+        for uid in ids:
+            self.repeat_click(self.repeat_buttons()[str(places[uid])])
+        self.repeat_click(self.repeat_buttons()["Подтвердить результаты"])
+        self.assertEqual(self.s.get_setting(f"event_scoring:{later}")["mode"], "rounds")
+        self.assertEqual(self.s.event_rating_changes(self.eid), old)
+        self.assertEqual(self.s.rating_profile(1)["rated_events"], 2)
+
     def test_copy_is_clean_draft_without_date_entries_or_payments(self):
         self.s.join(self.eid, 1, "go")
         self.s.paid(999, self.eid, 1, True)
@@ -1418,6 +1468,93 @@ class DomainTests(unittest.TestCase):
         self.assertNotIn("Место: 1 из 2", self.api.calls[-1][1]["text"])
         self.app.personal_history(3)
         self.assertIn("История появится", self.api.calls[-1][1]["text"])
+
+
+    def test_admin_refs_and_private_check_via_telegram(self):
+        self.s.join(self.eid, 1, "go")
+        token = self.s.player_ref(1)
+        self.assertNotEqual(token, str(1))
+        self.assertEqual(Store(self.path, lambda: self.now).player_ref(1), token)
+        self.assertNotIn(token, self.app.card_text(self.s.event(self.eid)))
+        self.assertNotIn("T-00001", self.app.card_text(self.s.event(self.eid)))
+        self.repeat_click("tsearch")
+        self.repeat_text(f"T-{self.eid:05d}")
+        self.assertIn(f"T-{self.eid:05d}", self.api.calls[-1][1]["text"])
+        self.repeat_click(f"participant:{self.eid}:1")
+        key = self.repeat_buttons()["☑️ Подтвердить организатором"]
+        self.repeat_click(key, uid=1)
+        self.assertEqual(self.s.organizer_checked(self.eid), set())
+        self.repeat_click(key)
+        self.assertEqual(self.s.organizer_checked(self.eid), {1})
+        self.assertNotIn("☑️", self.app.card_text(self.s.event(self.eid)))
+        self.s.join(self.eid, 1, "no")
+        self.assertEqual(self.s.organizer_checked(self.eid), set())
+
+    def test_guest_ref_lookup_and_points_history_via_telegram(self):
+        for uid in (1,2,3):
+            self.s.join(self.eid, uid, "go")
+        self.s.change_status(999, self.eid, "completed")
+        uid = 14
+        ref = self.s.player_ref(uid)
+        self.repeat_click("profile", uid=uid)
+        self.assertIn(ref, self.api.calls[-1][1]["text"])
+        self.api.calls.clear()
+        self.repeat_click("psearch", uid=2)
+        self.assertIsNone(self.s.session(2))
+        self.assertFalse(any(ref in p.get("text","") for _,p in self.api.calls))
+        self.repeat_click("psearch")
+        self.repeat_text(ref)
+        self.assertIn(ref, self.api.calls[-1][1]["text"])
+        self.repeat_click("tsearch")
+        self.repeat_text(f"T-{self.eid:05d}")
+        self.repeat_click(f"add:{self.eid}")
+        self.repeat_text(ref)
+        self.repeat_click(self.repeat_buttons()["Подтвердить"])
+        self.assertEqual(self.s.entry(self.eid,uid)["status"], "confirmed")
+        self.assertFalse(self.s.player_history(uid)["rows"])
+        self.repeat_click(f"complete:{self.eid}")
+        session = self.s.session(999)
+        totals = {1:90, 2:82, 3:82, 14:76}
+        self.repeat_click(self.repeat_buttons()["Итоговые очки"])
+        self.repeat_text("\n".join(f"{i} {totals[player]}" for i,player in enumerate(session["participants"],1)))
+        self.assertIn(f"{session['participants'].index(uid)+1}. Test: 76", self.api.calls[-1][1]["text"])
+        self.repeat_click(self.repeat_buttons()["Подтвердить результаты"])
+        self.assertEqual(self.s.results(self.eid), {1:1,2:2,3:2,14:4})
+        self.assertEqual(self.s.player_history(uid)["rows"][0]["event_id"], self.eid)
+        self.assertEqual(self.s.rating_profile(uid)["rated_events"], 1)
+        self.assertNotIn(ref, self.s.personal_result_message(self.eid, uid))
+        self.assertNotIn(f"T-{self.eid:05d}", self.s.personal_result_message(self.eid, uid))
+
+    def test_new_format_shortcuts_preserve_existing_indices(self):
+        self.app.wizard_prompt(999, {"kind": "wizard", "index": 2, "data": {}})
+        options = self.repeat_buttons()
+        self.assertTrue(options["Парные"].endswith(":value:4"))
+        self.assertTrue(options["Король корта"].endswith(":value:5"))
+        self.repeat_click(options["Король корта"])
+        self.assertEqual(self.s.session(999)["data"]["format"], "Король корта")
+
+    def test_reviewed_replacement_keeps_original_payment_and_rates_actual_player(self):
+        self.s.join(self.eid, 1, "go")
+        self.s.join(self.eid, 2, "go")
+        self.s.paid(999, self.eid, 1, True)
+        self.s.organizer_check(999, self.eid, 1, True, self.s.entry(self.eid,1)["joined_at"])
+        self.s.change_status(999, self.eid, "completed")
+        self.repeat_click(f"rstart:{self.eid}:1")
+        self.repeat_text(self.s.player_ref(3))
+        self.assertEqual(self.s.entry(self.eid,1)["status"], "confirmed")
+        key = self.repeat_buttons()["Подтвердить"]
+        self.repeat_click(key)
+        self.repeat_click(key)
+        self.assertEqual(self.s.entry(self.eid,1)["status"], "declined")
+        self.assertEqual(self.s.entry(self.eid,1)["paid"], 1)
+        self.assertEqual(self.s.entry(self.eid,3)["paid"], 0)
+        self.assertEqual(self.s.organizer_checked(self.eid), set())
+        self.assertEqual(self.s.results(self.eid), {})
+        self.s.save_results(999, self.eid, {3:1,2:2}, [2,3], {})
+        self.assertEqual(self.s.rating_profile(1)["rated_events"], 0)
+        self.assertEqual(self.s.rating_profile(3)["rated_events"], 1)
+        with self.assertRaises(RuleError):
+            self.s.roster_preview(self.eid, 4, 3)
 
 
 if __name__ == "__main__":

@@ -109,13 +109,13 @@ class NotificationRules:
                     continue
                 if active:
                     when = datetime.fromtimestamp(e['start'], TZ).strftime('%d.%m.%Y %H:%M')
-                    text = (f"Освободилось мест: {free}. Турнир №{e['id']} «{e['court']}» — {when} (Дубай).\n"
+                    text = (f"Освободилось мест: {free}. Турнир «{e['court']}» — {when} (Дубай).\n"
                             'Нажмите «Иду», чтобы записаться. Место получит тот, кто подтвердит первым.')
                     keyboard = {'inline_keyboard': [[{'text': 'Иду', 'callback_data': f"go:{e['id']}"},
                                                     {'text': 'Не иду', 'callback_data': f"no:{e['id']}"},
                                                     {'text': 'Не уверен', 'callback_data': f"queue:{e['id']}"}]]}
                 else:
-                    text = (f"Турнир №{e['id']} «{e['court']}»: " + ('Вы записаны.' if en and en[0] == 'confirmed'
+                    text = (f"Турнир «{e['court']}»: " + ('Вы записаны.' if en and en[0] == 'confirmed'
                             else 'Вы больше не в очереди.' if en and en[0] != 'ready' else 'Мест больше нет или запись закрыта.'))
                     keyboard = {'inline_keyboard': []}
                 import json

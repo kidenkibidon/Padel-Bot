@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import contextmanager
+from scoring import changes_v1, validate_scores
 
 
 # (letter, inclusive lower threshold, registration rating). Community scale;
@@ -38,7 +39,10 @@ class RuleError(Exception):
 from scheduling import NotificationRules
 
 
-class Store(NotificationRules):
+from organizer_ops import OrganizerOps
+
+
+class Store(NotificationRules, OrganizerOps):
     def __init__(self, path, clock=time.time):
         self.path, self.clock = str(path), clock
         with self.db() as c:
@@ -108,6 +112,8 @@ class Store(NotificationRules):
                 c.execute("UPDATE entries SET status='ready',ready_at=COALESCE(ready_at,joined_at),offer_until=NULL WHERE status='offered'")
                 c.execute("UPDATE outbox SET state='cancelled' WHERE kind='offer' AND state='pending'")
                 c.execute("INSERT OR REPLACE INTO settings VALUES('waitlist_algorithm',?)", (json.dumps('vacancy-no-reserve-v1'),))
+
+        self.init_ops()
 
     @contextmanager
     def db(self):
@@ -283,7 +289,7 @@ class Store(NotificationRules):
                   "duration": "Длительность", "capacity": "Мест", "price": "Стоимость",
                   "currency": "Валюта", "included": "Включено", "levels": "Уровни",
                   "format": "Формат", "close_at": "Закрытие записи"}
-        lines = [f"Турнир №{eid}: изменения"]
+        lines = [f"Изменения турнира «{new['court']}»"]
         def display(key, value):
             if key in ("start", "close_at") and value:
                 return datetime.fromtimestamp(value, ZoneInfo("Asia/Dubai")).strftime("%d.%m.%Y %H:%M")
@@ -329,7 +335,7 @@ class Store(NotificationRules):
             return {r["user_id"]: r["place"] for r in c.execute(
                 "SELECT user_id,place FROM event_results WHERE event_id=? ORDER BY place,user_id", (eid,))}
 
-    def save_results(self, actor, eid, places, participants, previous):
+    def save_results(self, actor, eid, places, participants, previous, scoring=None, previous_scoring=...):
         """Save the full standings and completion atomically; reject concurrent edits."""
         with self.db() as c:
             e = self._event(c, eid)
@@ -343,6 +349,26 @@ class Store(NotificationRules):
                 raise RuleError("Другой администратор уже изменил результаты. Откройте их заново.")
             if set(places) != current or any(type(v) is not int or not 1 <= v <= len(current) for v in places.values()):
                 raise RuleError("Укажите место каждого игрока: от 1 до числа участников.")
+            score_key = f"event_scoring:{eid}"
+            saved_meta = c.execute("SELECT value FROM settings WHERE key=?", (score_key,)).fetchone()
+            old_scoring = json.loads(saved_meta[0]) if saved_meta else None
+            if previous_scoring is not ... and previous_scoring != old_scoring:
+                raise RuleError("Другой администратор уже изменил счёт. Откройте результаты заново.")
+            if scoring is not None:
+                if saved and not saved_meta:
+                    raise RuleError("Сохранённые результаты пересчитываются по прежней формуле.")
+                try:
+                    computed = validate_scores(scoring["mode"], scoring["rows"], current)
+                except ValueError as exc:
+                    raise RuleError(str(exc)) from None
+                if computed is not None and computed != places:
+                    raise RuleError("Итоговые места не совпадают с очками.")
+                c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
+                          (score_key, json.dumps({"version": 1, **scoring})))
+            elif saved_meta:
+                existing = json.loads(saved_meta[0])
+                if existing["mode"] == "points" and places != saved:
+                    raise RuleError("Для изменения мест заново введите итоговые очки.")
             c.execute("DELETE FROM event_results WHERE event_id=?", (eid,))
             c.executemany("INSERT INTO event_results(event_id,user_id,place) VALUES(?,?,?)",
                           [(eid, uid, place) for uid,place in places.items()])
@@ -350,7 +376,7 @@ class Store(NotificationRules):
             c.execute("UPDATE entries SET status='ready',offer_until=NULL WHERE event_id=? AND status='offered'", (eid,))
             c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind IN ('offer','reminder','results_request') AND state='pending'", (eid,))
             self._rebuild_ratings(c)
-            if saved != places:
+            if saved != places or (scoring is not None and old_scoring != {"version": 1, **scoring}):
                 key = f"result_notice_revision:{eid}"
                 old_revision = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
                 revision = (json.loads(old_revision[0]) if old_revision else 0) + 1
@@ -398,7 +424,14 @@ class Store(NotificationRules):
             places = {r[0]:r[1] for r in c.execute(
                 "SELECT user_id,place FROM event_results WHERE event_id=? ORDER BY user_id", (event["id"],))}
             before = {uid: ratings.get(uid, seeds.get(uid, 2.0)) for uid in places}
-            changes = self.rating_changes(before, places)
+            meta = c.execute("SELECT value FROM settings WHERE key=?", (f"event_scoring:{event['id']}",)).fetchone()
+            if meta:
+                config = json.loads(meta[0])
+                if config["version"] != 1:
+                    raise RuleError("Неизвестная версия рейтинга.")
+                changes = changes_v1(before, counts, config["mode"], config["rows"])
+            else:
+                changes = self.rating_changes(before, places)
             for uid in places:
                 after = before[uid] + changes[uid]
                 ratings[uid] = after
@@ -479,7 +512,7 @@ class Store(NotificationRules):
         date = datetime.fromtimestamp(row["start"], ZoneInfo("Asia/Dubai")).strftime("%d.%m.%Y") if row["start"] else ""
         delta = f"{row['delta']:+.2f}" if abs(row["delta"]) >= 0.005 else "0.00"
         title = "Итоги турнира обновлены 🎾" if updated else "Турнир завершён 🎾"
-        return (f"{title}\n{date} · {row['format']} · №{eid}\n{row['court']}\n"
+        return (f"{title}\n{date} · {row['format']}\n{row['court']}\n"
                 f"Ваше место: {row['place']} из {row['participants']}\n"
                 f"Рейтинг за турнир: {row['before_rating']:.2f} → {row['after_rating']:.2f} ({delta}) · {row['level']}")
 
@@ -507,7 +540,7 @@ class Store(NotificationRules):
             c.execute("UPDATE entries SET status='ready',offer_until=NULL WHERE event_id=? AND status='offered'", (eid,))
             if status == "cancelled":
                 for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status!='declined'", (eid,)).fetchall():
-                    self.enqueue(c, f"cancel:{eid}:{r[0]}", r[0], f"Турнир №{eid} «{e['court']}» отменён.", "cancel", eid)
+                    self.enqueue(c, f"cancel:{eid}:{r[0]}", r[0], f"Турнир «{e['court']}» отменён.", "cancel", eid)
             self.audit(c, actor, "status", [eid, status])
 
     def entries(self, eid):
@@ -599,7 +632,7 @@ class Store(NotificationRules):
     def payment_timer_action(self, actor, eid, version, action, hours=None):
         with self.db() as c:
             now = self.clock()
-            self._payment_event(c, eid)
+            e = self._payment_event(c, eid)
             row = c.execute("SELECT * FROM payment_timers WHERE event_id=?", (eid,)).fetchone()
             if version != (row["version"] if row else 0):
                 raise RuleError("Кнопка устарела. Откройте карточку турнира заново.")
@@ -626,7 +659,7 @@ class Store(NotificationRules):
                 for player in c.execute("""SELECT user_id,joined_at FROM entries
                                         WHERE event_id=? AND status='confirmed' AND paid=0""", (eid,)).fetchall():
                     self.enqueue(c, f"payment-reminder:{eid}:{version}:{player['user_id']}:{player['joined_at']}",
-                                 player["user_id"], f"Напоминание об оплате участия в турнире №{eid}. "
+                                 player["user_id"], f"Напоминание об оплате участия в турнире «{e['court']}». "
                                  "Если уже оплатили, повторно платить не нужно. По вопросам обратитесь к организатору.",
                                  "payment_reminder", eid)
             self.audit(c, actor, "payment_timer_" + action, [eid, version])
@@ -668,7 +701,7 @@ class Store(NotificationRules):
                         if due <= en["joined_at"]:
                             continue
                         self.enqueue(c, f"reminder:{eid}:{e['revision']}:{en['user_id']}:{hours}:{en['joined_at']}",
-                                     en["user_id"], f"Напоминание: турнир №{eid} «{e['court']}» через {hours} ч. Проверьте карточку и локацию в разделе «Турниры».",
+                                     en["user_id"], f"Напоминание: турнир «{e['court']}» через {hours} ч. Проверьте карточку и локацию в разделе «Турниры».",
                                      "reminder", eid, e["revision"], due=due, expires=min(due + 900, e["start"]))
 
             self._tick_payment_timers(c, now)

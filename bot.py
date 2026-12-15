@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from scoring import validate_scores
 from core import LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
 
 LOG = logging.getLogger("padel")
@@ -27,11 +28,12 @@ LABELS = {"confirmed": "Иду", "ready": "Жду место", "offered": "Пр�
           "unsure": "Пока не уверен", "declined": "Не иду"}
 STATUSES = {"draft": "Черновик", "published": "Запись открыта", "closed": "Запись закрыта",
             "completed": "Завершён", "cancelled": "Отменён", "trash": "Корзина"}
+FORMATS = ["Americano", "Mexicano", "Тренировка", "Матчи", "Парные", "Король корта"]
 DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
 FIELDS = [
     ("photo", "Пришлите одну фотографию корта. Для черновика можно отправить «-»."),
     ("court", "Название корта (до 120 символов):"),
-    ("format", "Формат: Americano, Mexicano или другой (до 120 символов):"),
+    ("format", "Выберите формат или введите свой (до 120 символов):"),
     ("start", "Дата и время начала по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ"),
     ("duration", "Продолжительность в минутах, например 90:"),
     ("capacity", "Максимум игроков: 4 / 8 / 12 / 16 / 20 / 24"),
@@ -127,14 +129,17 @@ class App:
             rows.append([("Админка", "admin")])
         return self.send(uid, "🎾 <b>PADEL ESCAPE</b>\nВыберите действие:", kb(rows))
 
-    def card_text(self, e, entries=None):
+    def card_text(self, e, entries=None, organizer=False):
         raw = json.loads(e["data"])
         entries = self.s.entries(e["id"]) if entries is None else entries
         n = sum(r["status"] == "confirmed" for r in entries)
         waiting = sum(r["status"] == "ready" for r in entries)
         unsure = sum(r["status"] == "unsure" for r in entries)
         no = sum(r["status"] == "declined" for r in entries)
-        lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b> · №{e['id']}"]
+        lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b>"]
+        checked = self.s.organizer_checked(e['id']) if organizer else set()
+        if organizer:
+            lines.append(f"Код турнира: <code>T-{e['id']:05d}</code>")
         if e.get("start"):
             start = datetime.fromtimestamp(e["start"], TZ)
             lines.append(f"📅 {DAYS[start.weekday()]}, {start:%d.%m.%Y}")
@@ -174,7 +179,7 @@ class App:
                 compact = dict(r)
                 compact["full_name"] = compact["full_name"][:30]
                 compact["display"] = compact["display"][:30]
-                line = f"\n{index}. {player(compact)}"
+                line = f"\n{index}. {'☑️ ' if r['user_id'] in checked else ''}{player(compact)}"
                 if r["status"] in ("unsure", "offered"):
                     line += " · " + LABELS[r["status"]]
                 if len(text + line) > 3600:
@@ -191,7 +196,7 @@ class App:
         entries = self.s.entries(eid)
         pages = max(1, (len(entries) + 14) // 15)
         page = min(max(0, page), pages - 1)
-        lines = [f"<b>Состав турнира №{eid}</b> · {page+1}/{pages}"]
+        lines = [f"<b>Состав турнира</b> · {page+1}/{pages}"]
         selected = entries[page*15:(page+1)*15]
         for index, r in enumerate(selected, page*15+1):
             lines.append(f"{index}. {player(r)} — {LABELS[r['status']]}")
@@ -281,7 +286,9 @@ class App:
         for e in events[page*10:(page+1)*10]:
             dt = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m %H:%M") if e.get("start") else "Без даты"
             prefix = "copy" if mode == "copy_events" else "ae" if mode in ("admin_events", "drafts", "trash", "completed_events") else "event"
-            rows.append([(f"№{e['id']} · {dt} · {(e.get('court') or 'Без названия')[:30]}", f"{prefix}:{e['id']}")])
+            ref = f"T-{e['id']:05d} · " if prefix != "event" else ""
+            details = (" · " + (e.get("format") or "Без формата")[:18] + " · " + STATUSES[e["status"]]) if ref else ""
+            rows.append([(f"{ref}{dt} · {(e.get('court') or 'Без названия')[:30]}{details}", f"{prefix}:{e['id']}")])
         nav = []
         if page:
             nav.append(("←", f"eventpage:{mode}:{page-1}"))
@@ -303,6 +310,7 @@ class App:
         self.admin(uid)
         self.send(uid, "<b>Административная панель</b>", kb([
             [("Создать турнир", "new"), ("Турниры", "admin_events")],
+            [("Найти турнир по коду", "tsearch"), ("Найти игрока по коду", "psearch")],
             [("Черновики", "drafts"), ("Корзина", "trash")],
             [("Завершённые / результаты", "completed_events")],
             [("Копировать турнир", "copy_events")],
@@ -319,16 +327,17 @@ class App:
                      [("Опубликовать", f"publish:{eid}"), ("В корзину", f"trash_draft:{eid}")]]
                     if e["status"] == "draft" else
                     [[("Восстановить", f"restore_draft:{eid}"), ("Удалить навсегда", f"delete_draft:{eid}")]])
-            self.send(uid, self.card_text(e), kb(rows))
+            self.send(uid, self.card_text(e, organizer=True), kb(rows))
             return
         if e["status"] == "completed":
             places = self.s.results(eid)
             label = "Изменить результаты" if places else "Ввести результаты"
-            self.send(uid, self.card_text(e))
+            self.send(uid, self.card_text(e, organizer=True))
             self.send(uid, self.results_text(eid, places), kb([
                 [(label, f"complete:{eid}")],
                 [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
-                [("Срок оплаты", f"pay_setup:{eid}"), ("Завершённые турниры", "completed_events")]]))
+                [("Срок оплаты", f"pay_setup:{eid}"), ("Завершённые турниры", "completed_events")],
+                *([] if places else [[("Внести пропущенного игрока", f"add:{eid}")]])]))
             return
         entries = self.s.entries(eid)
         active = [r for r in entries if r["status"] == "confirmed"]
@@ -336,7 +345,7 @@ class App:
         received = sum(r["paid_amount"] for r in entries if r["paid"])
         remaining = sum(e["price"] for r in active if not r["paid"])
         other_paid = sum(r["paid"] and r["status"] != "confirmed" for r in entries)
-        self.send(uid, self.card_text(e) +
+        self.send(uid, self.card_text(e, organizer=True) +
                   f"\n\n<b>Только для администрации</b>\nОплатили: {len(paid)} из {len(active)}"
                   f"\nПолучено (включая отмены): {money(received)} {esc(e['currency'])}"
                   f"\nОсталось по текущему составу: {money(remaining)} {esc(e['currency'])}"
@@ -387,7 +396,7 @@ class App:
                 raise RuleError("Кнопка устарела или предназначена другому администратору.")
             prompt = "На сколько продлить срок оплаты с этого момента?"
             action = "extend"
-        self.send(uid, f"Турнир №{eid}. {prompt}",
+        self.send(uid, f"Турнир T-{eid:05d}. {prompt}",
                   kb([[(f"{hours} ч", f"pay:{eid}:{version}:{action}:{hours}") for hours in (1, 2, 3, 4)],
                       [("К турниру", f"ae:{eid}")]]))
 
@@ -400,12 +409,15 @@ class App:
             rows = self.s.entries(eid)
         pages = max(1, (len(rows)+9)//10)
         page = min(max(page, 0), pages-1)
+        checked = self.s.organizer_checked(eid) if eid is not None else set()
         buttons = []
         for r in rows[page*10:(page+1)*10]:
             rid = r.get("user_id", r.get("id"))
             label = (r.get("full_name") or r.get("username") or r["display"])[:35]
             if eid is not None:
                 label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
+            if rid in checked:
+                label = "☑️ " + label
             buttons.append([(label, f"person:{rid}" if eid is None else f"participant:{eid}:{rid}")])
         nav = []
         target = "users" if eid is None else f"participants:{eid}"
@@ -422,7 +434,7 @@ class App:
         u = self.s.user(target)
         if not u:
             raise RuleError("Игрок не найден.")
-        text = player(u) + f"\nID: <code>{target}</code>"
+        text = player(u)
         text += f"\n🎾 Сыграно турниров: {self.s.tournaments_played(target)}"
         text += "\n" + self.rating_profile_text(target)
         rows = [[("Изменить стартовую самооценку", f"changelevel:{target}")]]
@@ -436,6 +448,14 @@ class App:
             rows += [[("Оплачено", f"paid:{eid}:{target}:1"), ("Не оплачено", f"paid:{eid}:{target}:0")],
                      [("В основной состав", f"move:{eid}:{target}:go")],
                      [("В неуверенные", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
+            if en["status"] == "confirmed":
+                checked = target in self.s.organizer_checked(eid)
+                if checked:
+                    text = "☑️ " + text
+                rows += [[("Снять отметку" if checked else "☑️ Подтвердить организатором",
+                           f"oc:{eid}:{target}:{int(not checked)}:{en['joined_at']}")]]
+                if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
+                    rows += [[("Заменить игрока", f"rstart:{eid}:{target}")]]
         self.send(uid, text, kb(rows))
 
     def personal_history(self, uid, page=0):
@@ -448,7 +468,7 @@ class App:
             delta = f"{row['delta']:+.2f}" if abs(row["delta"]) >= 0.005 else "0.00"
             label = esc(row["format"][:40])
             court = " · " + esc(row["court"][:40]) if row["court"] else ""
-            lines.append(f"\n<b>{date} · {label} · №{row['event_id']}</b>{court}\n"
+            lines.append(f"\n<b>{date} · {label}</b>{court}\n"
                          f"Место: {row['place']} из {row['participants']}\n"
                          f"Рейтинг: {row['before_rating']:.2f} → {row['after_rating']:.2f} ({delta}) · {esc(row['level'])}")
         rows = []
@@ -465,6 +485,9 @@ class App:
     def rating_profile_text(self, uid):
         rating = self.s.rating_profile(uid)
         text = f"Мой Рейтинг 🏆: {rating['rating']:.2f}"
+        ref = self.s.player_ref(uid)
+        if ref:
+            text += f"\nКод игрока: <code>{ref}</code>"
         text += "\nУровень игры: " + esc(rating.get("level") or "—")
         if rating["rank"] is not None:
             text += f"\n📊 Место в группе: {rating['rank']}"
@@ -512,10 +535,10 @@ class App:
         self.send(chat, "<b>Как считается рейтинг</b>\n"
                   f"Старт по уровню: {seeds}.\n"
                   "Срока действия и сезонного обнуления нет.\n"
-                  "После подтверждения итогов сравнивается ваше место с местами всех соперников и их рейтингами ДО турнира.\n"
+                  "По местам или итоговым очкам бот сравнивает вас со всем составом. При вводе раундов сравнивает сыгравшие пары и учитывает разницу в счёте.\n"
                   "Победа над сильными даёт больше, чем победа над равными. Низкое место фаворита списывает больше.\n"
                   "Изменение за один турнир ограничено ±0.20; рейтинг не опускается ниже нуля. Отдельных очков за участие нет.\n"
-                  "При одинаковых местах сравнение считается ничьей. Первые 3 турнира рейтинг предварительный.\n"
+                  "При одинаковых местах сравнение считается ничьей. Первые 3 турнира рейтинг предварительный. В режиме очков или раундов он меняется быстрее, чем у опытных игроков.\n"
                   "При исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\n"
                   f"После учтённых турниров буквенный уровень определяется текущим рейтингом: {thresholds}.\n"
                   "В промежутках до следующего порога сохраняется нижняя категория. Это внутренняя шкала сообщества.")
@@ -550,7 +573,8 @@ class App:
         previous = self.s.results(eid)
         self.results_prompt(uid, {"kind": "results", "eid": eid, "participants": participants,
                                  "places": {str(k):v for k,v in previous.items()},
-                                 "previous": {str(k):v for k,v in previous.items()}, "index": 0})
+                                 "previous": {str(k):v for k,v in previous.items()},
+                                 "previous_scoring": self.s.get_setting(f"event_scoring:{eid}"), "index": 0})
 
     def results_prompt(self, uid, session):
         import secrets
@@ -563,7 +587,7 @@ class App:
         if index < len(participants):
             names = {r["user_id"]: r["display"] for r in self.s.entries(eid)}
             target = participants[index]
-            text = (f"🏆 Турнир №{eid} · итоги {index+1}/{len(participants)}\n"
+            text = (f"🏆 Турнир T-{eid:05d} · итоги {index+1}/{len(participants)}\n"
                     f"Какое место занял(а) {esc(names.get(target, 'Игрок'))}?\n"
                     "Выберите кнопку или введите номер места сообщением.\n"
                     "Одинаковые места допустимы, например для игроков одной пары.")
@@ -573,9 +597,27 @@ class App:
                 text += f"\nСохранённое в форме место: {session['places'][str(target)]}"
         else:
             places = {int(k):v for k,v in session["places"].items()}
-            text = f"Турнир №{eid} · проверьте итоговые места\n\n" + self.results_text(eid, places, include_rating=False)
+            text = f"Турнир T-{eid:05d} · проверьте итоговые места\n\n" + self.results_text(eid, places, include_rating=False)
+            if session.get("scoring"):
+                config = session["scoring"]
+                label = "итоговые очки (равное число игр)" if config["mode"] == "points" else "фактические пары и счёт"
+                text += f"\n\nРейтинг: {label} · строк: {len(config['rows'])}."
+                names = {r["user_id"]: r["display"] for r in self.s.entries(eid)}
+                if config["mode"] == "points":
+                    numbers = {player_id:i for i,player_id in enumerate(participants, 1)}
+                    for player_id, total in sorted(config["rows"], key=lambda row: (-row[1], row[0])):
+                        text += f"\n{numbers[player_id]}. {esc(names.get(player_id, 'Игрок')[:28])}: {total}"
+                else:
+                    numbers = {player_id:i for i,player_id in enumerate(participants, 1)}
+                    for a,b,c,d,x,y in config["rows"][:6]:
+                        text += f"\n{numbers[a]}+{numbers[b]} — {numbers[c]}+{numbers[d]}: {x}:{y}"
+                    if len(config["rows"]) > 6:
+                        text += f"\nПоказаны первые 6 из {len(config['rows'])} раундов."
             text += "\n\nПодтверждение сохранит результаты и завершит турнир."
             rows.append([("Подтвердить результаты", f"results_save:{token}")])
+        if not session["previous"] or self.s.get_setting(f"event_scoring:{eid}"):
+            rows.append([("Итоговые очки", f"results_scores:{token}:points"),
+                         ("Счёт раундов / пар", f"results_scores:{token}:rounds")])
         if index > 0:
             rows.append([("Назад", f"results_back:{token}")])
         rows.append([("Отмена", f"results_cancel:{token}")])
@@ -646,7 +688,7 @@ class App:
             rows = [[(("✅ " if value in selected else "") + value, f"wiz:{token}:included:{i}")]
                     for i, value in enumerate(("Вода", "Соки", "Мячи", "Аренда ракетки"))]
         else:
-            options = {"format": ["Americano", "Mexicano", "Тренировка", "Матчи"],
+            options = {"format": FORMATS,
                        "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
                        "price": [100, 150, 200], "currency": ["AED", "USD", "EUR"]}.get(key, [])
             rows = [[(str(value), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
@@ -708,7 +750,7 @@ class App:
                 if key == "included":
                     session.pop("included_choices", None)
             elif action == "value":
-                options = {"format": ["Americano", "Mexicano", "Тренировка", "Матчи"],
+                options = {"format": FORMATS,
                            "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
                            "price": [100, 150, 200], "currency": ["AED", "USD", "EUR"]}[key]
                 session["data"][key] = self.parse_field(key, {"text": str(options[int(parts[3])])}, session["data"])
@@ -1040,7 +1082,29 @@ class App:
             self.level_prompt(uid)
             return
         self.admin(uid)
-        if kind == "results":
+        if kind == "results" and session.get("score_input"):
+            mode = session["score_input"]
+            participants = session["participants"]
+            try:
+                rows = []
+                for line in text.splitlines():
+                    if not line.strip():
+                        continue
+                    nums = [int(v) for v in line.split()]
+                    slots = 1 if mode == "points" else 4
+                    if len(nums) != (2 if mode == "points" else 6) or not all(1 <= n <= len(participants) for n in nums[:slots]):
+                        raise ValueError("Проверьте формат строки и номера игроков.")
+                    rows.append([participants[n-1] for n in nums[:slots]] + nums[slots:])
+                computed = validate_scores(mode, rows, participants)
+            except ValueError as exc:
+                raise RuleError("Не удалось прочитать счёт: " + str(exc)) from None
+            session["scoring"] = {"mode":mode, "rows":rows}
+            session.pop("score_input")
+            if computed is not None:
+                session["places"] = {str(k):v for k,v in computed.items()}
+                session["index"] = len(participants)
+            self.results_prompt(uid, session)
+        elif kind == "results":
             try:
                 place = int(text)
             except ValueError:
@@ -1063,15 +1127,33 @@ class App:
             eid = self.s.save_event(uid, data)
             self.s.session(uid, clear=True)
             self.admin_event(uid, eid)
-        elif kind == "add":
-            try:
-                target = int(text)
-            except ValueError:
-                raise RuleError("Введите числовой Telegram ID зарегистрированного игрока.") from None
-            state = self.s.join(session["eid"], target, "go", force=True, actor=uid)
+        elif kind == "psearch":
+            target = self.s.player_by_ref(text)
+            if target is None:
+                raise RuleError("Код игрока не найден. Проверьте код из личного профиля.")
             self.s.session(uid, clear=True)
-            self.send(uid, f"Игрок добавлен: {LABELS[state]}.")
-            self.person(uid, target, session["eid"])
+            self.person(uid, target)
+        elif kind == "tsearch":
+            ref = text.strip().upper()
+            if not ref.startswith("T-") or not ref[2:].isascii() or not ref[2:].isdigit() or len(ref) > 14:
+                raise RuleError("Введите код турнира, например T-00042.")
+            self.admin_event(uid, int(ref[2:]))
+            self.s.session(uid, clear=True)
+        elif kind == "add":
+            import secrets
+            target = self.s.player_by_ref(text)
+            if target is None:
+                raise RuleError("Код игрока не найден. Игрок может скопировать код из «Мой рейтинг» в личном чате.")
+            eid, outgoing = session["eid"], session.get("outgoing")
+            expected = self.s.roster_preview(eid, target, outgoing)
+            token = secrets.token_hex(5)
+            e = self.s.event(eid)
+            action = f"Заменить {player(self.s.user(outgoing))} на {player(self.s.user(target))}" if outgoing is not None else f"Добавить {player(self.s.user(target))}"
+            when = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m.%Y %H:%M") if e.get("start") else "Без даты"
+            self.s.session(uid, {"kind":"roster_review","eid":eid,"target":target,"outgoing":outgoing,"expected":expected,"token":token})
+            self.send(uid, f"<b>Проверьте действие</b>\nT-{eid:05d} · {when} · {esc(e['court'])}\n{action}.\n"
+                           "Оплата остаётся за исходным игроком. Итоги и рейтинг не меняются.",
+                      kb([[("Подтвердить", f"ryes:{token}"), ("Отмена", "discard")]]))
         elif kind == "offer_minutes":
             try:
                 minutes = int(text)
@@ -1108,7 +1190,9 @@ class App:
                            ("Отказаться", f"reject:{eid}:{old['offer_version']}")]]))
             return
         status = self.s.join(eid, uid, action)
-        self.send(uid, f"Турнир №{eid}: <b>{LABELS[status]}</b>.",
+        event = self.s.event(eid)
+        when = datetime.fromtimestamp(event["start"], TZ).strftime("%d.%m %H:%M") if event.get("start") else ""
+        self.send(uid, f"{esc(event.get('court') or 'Турнир')}{' · ' + when if when else ''}: <b>{LABELS[status]}</b>.",
                   kb([[("Открыть турнир", f"event:{eid}"), ("Меню", "menu")]]))
 
     def group_answer(self, q, text, alert=False):
@@ -1306,6 +1390,26 @@ class App:
             self.send(uid, "Турнир опубликован. Карточка отправляется в группу.")
         elif a == "complete":
             self.start_results(uid, int(p[1]))
+        elif a == "results_scores":
+            session = self.results_session(uid, p[1])
+            if session["previous"] and not self.s.get_setting(f"event_scoring:{session['eid']}"):
+                raise RuleError("Для старых результатов сохраняется прежняя формула.")
+            mode = p[2]
+            if mode not in ("points", "rounds"):
+                raise RuleError("Неизвестный режим.")
+            session["score_input"] = mode
+            self.s.session(uid, session)
+            names = {r["user_id"]: r["display"] for r in self.s.entries(session["eid"])}
+            roster = "\n".join(f"{i}. {esc(names.get(player, 'Игрок')[:55])}" for i, player in enumerate(session["participants"], 1))
+            if mode == "points":
+                instructions = ("Только если все сыграли одинаковое число игр без компенсации за пропуски. Иначе введите реальные раунды или только места. Пришлите одним сообщением, "
+                                "по одной строке на игрока: номер очки. Пример: 1 90. Равные очки дают общее место.")
+            else:
+                instructions = ("Пришлите фактические пары и счёт, по одному раунду на строку: "
+                                "игрок1 игрок2 игрок3 игрок4 очки1 очки2. Пример: 1 2 3 4 11 8. "
+                                "Каждый игрок должен встретиться хотя бы в одном раунде. Итоговые места вводятся отдельно.")
+            self.send(uid, instructions + "\n\n" + roster,
+                      kb([[("Отменить ввод итогов", f"results_cancel:{session['token']}")]]))
         elif a in ("placing", "results_save", "results_back", "results_cancel"):
             session = self.results_session(uid, p[1])
             if a == "placing":
@@ -1317,10 +1421,10 @@ class App:
                 self.s.session(uid, clear=True)
                 self.admin_event(uid, session["eid"])
             else:
-                if session["index"] != len(session["participants"]):
+                if session.get("score_input") or session["index"] != len(session["participants"]):
                     raise RuleError("Сначала укажите места всех участников.")
                 self.s.save_results(uid, session["eid"], {int(k):v for k,v in session["places"].items()},
-                                    session["participants"], {int(k):v for k,v in session["previous"].items()})
+                                    session["participants"], {int(k):v for k,v in session["previous"].items()}, session.get("scoring"), session.get("previous_scoring", ...))
                 self.s.session(uid, clear=True)
                 self.send(uid, "Результаты сохранены. Турнир завершён, счётчики и рейтинг пересчитаны.")
                 self.admin_event(uid, session["eid"])
@@ -1394,9 +1498,26 @@ class App:
             state = self.s.join(int(p[1]), int(p[2]), p[3], force=True, actor=uid)
             self.send(uid, f"Новый статус: {LABELS[state]}.")
             self.person(uid, int(p[2]), int(p[1]))
-        elif a == "add":
-            self.s.session(uid, {"kind": "add", "eid": int(p[1])})
-            self.send(uid, "Введите Telegram ID зарегистрированного игрока. Найти его можно в разделе «Участники».")
+        elif a == "psearch":
+            self.s.session(uid, {"kind": "psearch"})
+            self.send(uid, "Введите код игрока P-… из его личного профиля.")
+        elif a == "tsearch":
+            self.s.session(uid, {"kind":"tsearch"})
+            self.send(uid, "Введите код турнира, например T-00042.")
+        elif a == "oc":
+            self.s.organizer_check(uid, int(p[1]), int(p[2]), p[3]=="1", float(p[4]))
+            self.person(uid, int(p[2]), int(p[1]))
+        elif a in ("add", "rstart"):
+            self.s.session(uid, {"kind":"add","eid":int(p[1]),"outgoing":int(p[2]) if a=="rstart" else None})
+            self.send(uid, "Введите код игрока P-… из его личного профиля. Перед изменением покажу подтверждение.")
+        elif a == "ryes":
+            s = self.s.session(uid)
+            if not s or s.get("kind") != "roster_review" or s.get("token") != p[1]:
+                raise RuleError("Предпросмотр устарел. Начните заново.")
+            self.s.roster_apply(uid, s["eid"], s["target"], s["outgoing"], s["expected"])
+            self.s.session(uid, clear=True)
+            self.send(uid, "Состав обновлён. При необходимости отдельно введите результаты.")
+            self.person(uid, s["target"], s["eid"])
         elif a == "pin":
             e = self.s.event(int(p[1]))
             if not e["roster_msg"]:
