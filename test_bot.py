@@ -71,30 +71,67 @@ class DomainTests(unittest.TestCase):
         self.s.join(self.eid, 1, "go")
         self.assertEqual(len(self.s.entries(self.eid)), 1)
 
-    def test_ready_queue_confirmation_and_reservation(self):
+    def test_waitlist_never_reserves_and_stale_buttons_do_not_mutate(self):
         self.fill()
         self.s.join(self.eid, 5, "go")
-        self.now += 1
-        self.s.join(self.eid, 6, "go")
         self.s.join(self.eid, 1, "no")
-        offer = self.s.entry(self.eid, 5)
-        self.assertEqual(offer["status"], "offered")
-        self.assertEqual(self.s.join(self.eid, 7, "go"), "ready")
-        self.s.answer_offer(self.eid, 5, offer["offer_version"], True)
-        self.assertEqual(self.s.entry(self.eid, 5)["status"], "confirmed")
+        self.assertEqual(self.s.entry(self.eid, 5)["status"], "ready")
+        self.assertEqual(self.s.join(self.eid, 7, "go"), "confirmed")
         with self.assertRaises(RuleError):
-            self.s.answer_offer(self.eid, 5, offer["offer_version"], True)
+            self.s.answer_offer(self.eid, 5, 1, True)
+        self.assertEqual(self.s.entry(self.eid, 5)["status"], "ready")
+        self.assertFalse([n for n in self.s.vacancy_tasks() if n["active"]])
 
-    def test_offer_expiry_goes_to_next(self):
+    def test_merged_vacancies_notify_once_with_15_then_1_minute_delays(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        self.now = datetime(2027, 1, 15, 15, tzinfo=ZoneInfo("Asia/Dubai")).timestamp()
+        self.fill()
+        for uid in (5, 6, 7):
+            self.s.join(self.eid, uid, "go")
+        self.s.join(self.eid, 1, "no")
+        self.s.join(self.eid, 2, "no")
+        first, = self.s.vacancy_tasks()
+        self.assertEqual(first["user_id"], 5)
+        self.assertIn("мест: 2", first["text"])
+        self.s.vacancy_result(first, 100)
+        self.s = Store(self.path, lambda: self.now)
+        self.now += 899
+        self.s.tick()
+        self.assertFalse(self.s.vacancy_tasks())
+        self.now += 1
+        self.s.tick()
+        second, = self.s.vacancy_tasks()
+        self.assertEqual(second["user_id"], 6)
+        self.s.vacancy_result(second, 101)
+        self.now += 60
+        self.s.tick()
+        third, = self.s.vacancy_tasks()
+        self.assertEqual(third["user_id"], 7)
+        self.assertEqual([self.s.entry(self.eid, u)["status"] for u in (5,6,7)], ["ready"] * 3)
+
+    def test_sleep_exception_is_recent_queue_or_this_group_activity(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        self.now = datetime(2027, 1, 15, 23, tzinfo=ZoneInfo("Asia/Dubai")).timestamp()
+        self.s.setting("group_id", -123)
         self.fill()
         self.s.join(self.eid, 5, "go")
-        self.now += 1
         self.s.join(self.eid, 6, "go")
-        self.s.join(self.eid, 1, "no")
         self.now += 1801
+        self.s.group_activity(-999, 5, self.now)
+        self.s.group_activity(-123, 6, self.now)
+        self.s.join(self.eid, 1, "no")
+        first, = self.s.vacancy_tasks()
+        self.assertEqual(first["user_id"], 6)
+        self.s.vacancy_result(first, 100)
+        self.now += 901
         self.s.tick()
-        self.assertEqual(self.s.entry(self.eid, 5)["status"], "unsure")
-        self.assertEqual(self.s.entry(self.eid, 6)["status"], "offered")
+        self.assertFalse(self.s.vacancy_tasks())
+        self.s.group_activity(-123, 5, self.now)
+        self.s.tick()
+        second, = self.s.vacancy_tasks()
+        self.assertEqual(second["user_id"], 5)
 
     def test_unsure_not_promoted(self):
         self.s.join(self.eid, 5, "queue")
@@ -110,7 +147,9 @@ class DomainTests(unittest.TestCase):
         self.now += 10
         self.s.join(self.eid, 5, "go")
         self.s.join(self.eid, 1, "no")
-        self.assertEqual(self.s.entry(self.eid, 6)["status"], "offered")
+        self.assertEqual(self.s.entry(self.eid, 6)["status"], "ready")
+        first, = self.s.vacancy_tasks()
+        self.assertEqual(first["user_id"], 6)
 
     def test_payment_retained_after_cancellation_private(self):
         self.s.join(self.eid, 1, "go")
@@ -509,6 +548,169 @@ class DomainTests(unittest.TestCase):
         self.assertTrue(any(method == "editMessageText" and "Запись будет открыта до начала игры" in call["text"]
                             for method, call in self.api.calls))
         self.assertEqual(len(self.s.events()), 1)
+
+
+    def start_payment(self, hours=1, uid=999):
+        self.repeat_click(f"pay_setup:{self.eid}", uid=uid)
+        self.repeat_click(self.repeat_buttons()[f"{hours} ч"], uid=uid)
+        return self.s.payment_timer(self.eid)
+
+    def payment_pending(self, kind):
+        return [n for n in self.s.due_notifications() if n["kind"] == kind]
+
+    def test_payment_expiry_is_private_durable_and_extend_has_full_choices(self):
+        self.fill()
+        self.repeat_click(f"ae:{self.eid}")
+        self.assertIn("Срок оплаты", self.repeat_buttons())
+        timer = self.start_payment()
+        self.assertEqual(timer["due"], self.now + 3600)
+        self.repeat_click(f"pay:{self.eid}:0:start:1")  # double-click
+        self.assertEqual(self.s.payment_timer(self.eid), timer)
+        self.now += 4000  # timer matured while bot was offline
+        self.s = Store(self.path, lambda: self.now)
+        self.app = App(self.s, self.api, owner=999, group=-123)
+        self.s.tick()
+        self.s.tick()
+        alerts = self.payment_pending("payment_expiry")
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["user_id"], 999)
+        self.assertEqual(self.payment_pending("payment_reminder"), [])
+        self.api.calls.clear()
+        self.app.deliver()
+        self.assertEqual(self.payment_pending("payment_expiry"), [])
+        self.assertEqual([call["chat_id"] for method, call in self.api.calls if method == "sendMessage"], [999])
+        buttons = self.repeat_buttons()
+        self.assertEqual(set(buttons), {"Продлить срок", "Напомнить игрокам", "Пропустить"})
+        self.repeat_click(buttons["Продлить срок"])
+        choices = self.repeat_buttons()
+        self.assertTrue({"1 ч", "2 ч", "3 ч", "4 ч"}.issubset(choices))
+        self.repeat_click(choices["3 ч"])
+        extended = self.s.payment_timer(self.eid)
+        self.assertEqual(extended["due"], self.now + 10800)
+        self.assertEqual(extended["version"], 2)
+        self.repeat_click(choices["3 ч"])
+        self.repeat_click(buttons["Напомнить игрокам"])
+        self.assertEqual(self.s.payment_timer(self.eid), extended)
+        self.assertEqual(self.payment_pending("payment_reminder"), [])
+        self.now += 10800
+        self.s.tick()
+        self.app.deliver()
+        self.assertEqual(set(self.repeat_buttons()), {"Продлить срок", "Напомнить игрокам", "Пропустить"})
+        skip = self.repeat_buttons()["Пропустить"]
+        self.repeat_click(skip)
+        self.repeat_click(skip)
+        self.assertEqual(self.s.payment_timer(self.eid)["state"], "skip")
+        self.assertEqual(self.payment_pending("payment_reminder"), [])
+        self.assertEqual(len(self.s.entries(self.eid)), 4)
+
+    def test_vacancy_group_activity_expires_strictly_after_five_minutes(self):
+        self.s.group_activity(-123, 5, self.now)
+        self.now += 300
+        self.s.tick()
+        with self.s.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM vacancy_group_activity").fetchone()[0], 1)
+        self.now += 0.1
+        self.s.tick()
+        with self.s.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM vacancy_group_activity").fetchone()[0], 0)
+
+    def test_vacancy_and_payment_alerts_stay_private_and_distinct(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        self.now = datetime(2027, 1, 15, 15, tzinfo=ZoneInfo("Asia/Dubai")).timestamp()
+        self.fill()
+        self.s.join(self.eid, 5, "go")
+        self.s.paid(999, self.eid, 1, True)
+        self.start_payment()
+        self.now += 3601
+        self.s.join(self.eid, 1, "no")
+        self.s.tick()
+        self.api.calls.clear()
+        self.app.deliver()
+        self.app.deliver()
+        chats = [p["chat_id"] for m,p in self.api.calls if m == "sendMessage"]
+        self.assertEqual(chats, [5, 999])
+        self.assertEqual(self.s.entry(self.eid, 5)["status"], "ready")
+        self.assertEqual(self.s.entry(self.eid, 1)["paid"], 1)
+
+    def test_payment_reminder_filters_at_choice_and_delivery(self):
+        self.fill()
+        self.s.join(self.eid, 5, "go")  # queue only, not confirmed
+        self.s.paid(999, self.eid, 1, True)
+        self.start_payment()
+        self.now += 3600
+        self.s.tick()
+        self.app.deliver()
+        remind = self.repeat_buttons()["Напомнить игрокам"]
+        self.repeat_click(remind)
+        self.repeat_click(remind)
+        self.assertEqual({n["user_id"] for n in self.payment_pending("payment_reminder")}, {2, 3, 4})
+        self.s.paid(999, self.eid, 2, True)
+        self.s.join(self.eid, 3, "no")
+        self.api.calls.clear()
+        self.app.deliver()
+        notice = [(c["chat_id"], c["text"]) for method, c in self.api.calls
+                  if method == "sendMessage" and "Напоминание об оплате" in c["text"]]
+        self.assertEqual(len(notice), 1)
+        self.assertEqual(notice[0][0], 4)
+        self.assertNotIn("Player", notice[0][1])
+        self.assertNotIn("http", notice[0][1])
+        self.assertNotIn("AED", notice[0][1])
+        self.assertEqual(self.s.entry(self.eid, 4)["status"], "confirmed")
+
+    def test_payment_timer_is_admin_private_bound_and_not_copied(self):
+        self.repeat_click(f"pay:{self.eid}:0:start:1", uid=1)
+        self.repeat_click(f"pay:{self.eid}:0:start:1", private=False)
+        self.assertIsNone(self.s.payment_timer(self.eid))
+        self.app.admins.add(101)
+        timer = self.start_payment(uid=101)
+        self.assertEqual(timer["admin_id"], 101)
+        self.repeat_click(f"repeat:{self.eid}")
+        self.repeat_text("27.12.2030 18:30")
+        self.repeat_click(self.repeat_buttons()["Сохранить черновик для правок"])
+        clone = self.s.events()[-1]
+        self.assertIsNone(self.s.payment_timer(clone["id"]))
+        self.now += 3600
+        self.s.tick()
+        self.app.deliver()
+        self.assertEqual(self.s.payment_timer(self.eid)["state"], "expired")
+        self.repeat_click(f"pay:{self.eid}:1:skip")  # another administrator cannot consume it
+        self.assertEqual(self.s.payment_timer(self.eid)["state"], "expired")
+        self.repeat_click(f"pay:{self.eid}:1:skip", uid=101)
+        self.assertEqual(self.s.payment_timer(self.eid)["state"], "skip")
+
+    def test_payment_cancelled_event_suppresses_expiry(self):
+        self.start_payment()
+        self.now += 3600
+        self.s.tick()
+        alert = self.payment_pending("payment_expiry")[0]
+        self.s.change_status(999, self.eid, "cancelled")
+        self.assertFalse(self.s.notification_valid(alert))
+        self.repeat_click(f"pay:{self.eid}:1:remind")
+        self.assertEqual(self.payment_pending("payment_reminder"), [])
+        self.s.tick()
+        self.assertEqual(self.s.payment_timer(self.eid)["state"], "inactive")
+
+    def test_payment_timer_survives_completion_and_can_extend_after_play(self):
+        self.fill()
+        finish = self.data["start"] + self.data["duration"] * 60
+        self.now = finish - 60
+        self.start_payment(hours=4)
+        self.now += 14400
+        self.s.tick()
+        self.assertEqual(self.s.event(self.eid)["status"], "completed")
+        self.assertTrue(self.s.notification_valid(self.payment_pending("payment_expiry")[0]))
+        self.app.deliver()
+        self.repeat_click(f"ae:{self.eid}")
+        self.assertIn("Срок оплаты", self.repeat_buttons())
+        self.repeat_click(f"pay:{self.eid}:1:more")
+        self.repeat_click(self.repeat_buttons()["2 ч"])
+        self.assertEqual(self.s.payment_timer(self.eid)["due"], self.now + 7200)
+        self.now += 7200
+        self.s.tick()
+        self.app.deliver()
+        self.repeat_click(f"pay:{self.eid}:2:remind")
+        self.assertEqual(len(self.payment_pending("payment_reminder")), 4)
 
     def test_publish_without_optional_fields_and_photo_refresh(self):
         data = {k:v for k,v in self.data.items() if k not in ("photo", "included", "location", "price", "currency", "close_at", "levels")}
@@ -1059,14 +1261,14 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.entry(self.eid, 1)["status"], "confirmed")
         self.assertIn(f"eno_{self.eid}", self.api.calls[-1][1]["url"])
 
-    def test_group_offer_needs_consent_and_outside_group_cannot_mutate(self):
+    def test_group_waiter_joins_in_one_tap_and_outside_group_cannot_mutate(self):
         self.fill()
         self.s.join(self.eid, 5, "go")
         self.s.join(self.eid, 1, "no")
-        self.assertEqual(self.s.entry(self.eid, 5)["status"], "offered")
+        self.assertEqual(self.s.entry(self.eid, 5)["status"], "ready")
         self.app.callback(self.group_query(f"go:{self.eid}", 5))
-        self.assertEqual(self.s.entry(self.eid, 5)["status"], "offered")
-        self.assertTrue(any(m == "sendMessage" and p["chat_id"]==5 for m,p in self.api.calls))
+        self.assertEqual(self.s.entry(self.eid, 5)["status"], "confirmed")
+        self.assertFalse(any(m == "sendMessage" and p["chat_id"]==5 for m,p in self.api.calls))
         with self.assertRaises(RuleError):
             self.app.callback(self.group_query(f"go:{self.eid}", 6, -999))
         self.assertIsNone(self.s.entry(self.eid, 6))

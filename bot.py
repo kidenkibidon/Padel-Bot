@@ -131,8 +131,8 @@ class App:
         raw = json.loads(e["data"])
         entries = self.s.entries(e["id"]) if entries is None else entries
         n = sum(r["status"] == "confirmed" for r in entries)
-        reserved = sum(r["status"] == "offered" for r in entries)
-        waiting = sum(r["status"] in ("ready", "unsure", "offered") for r in entries)
+        waiting = sum(r["status"] == "ready" for r in entries)
+        unsure = sum(r["status"] == "unsure" for r in entries)
         no = sum(r["status"] == "declined" for r in entries)
         lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b> · №{e['id']}"]
         if e.get("start"):
@@ -159,10 +159,10 @@ class App:
             lines.append(f"Запись до {close} (Дубай)")
         lines.append(f"<b>{STATUSES[e['status']]}</b>")
         if e["status"] not in ("draft", "trash"):
-            lines.append(f"Идут: {n}/{e['capacity']} · Резерв: {reserved}\nОчередь: {waiting} · Не идут: {no}")
+            lines.append(f"Идут: {n}/{e['capacity']}\nОчередь: {waiting} · Не уверены: {unsure} · Не идут: {no}")
         text = "\n".join(lines)
         # Keep public summaries within Telegram's message size. Full names remain in paginated lists.
-        for title, states in (("Идут", ("confirmed",)), ("Очередь", ("offered", "ready", "unsure")), ("Не идут", ("declined",))):
+        for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Не уверены", ("unsure",)), ("Не идут", ("declined",))):
             selected = [r for r in entries if r["status"] in states]
             if not selected:
                 continue
@@ -272,7 +272,7 @@ class App:
             en = self.s.entry(e["id"], uid)
             if mode == "mine" and (not en or en["status"] != "confirmed"):
                 continue
-            if mode == "waiting" and (not en or en["status"] not in ("ready", "offered", "unsure")):
+            if mode == "waiting" and (not en or en["status"] != "ready"):
                 continue
             events.append(e)
         pages = max(1, (len(events)+9)//10)
@@ -328,7 +328,7 @@ class App:
             self.send(uid, self.results_text(eid, places), kb([
                 [(label, f"complete:{eid}")],
                 [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
-                [("Завершённые турниры", "completed_events")]]))
+                [("Срок оплаты", f"pay_setup:{eid}"), ("Завершённые турниры", "completed_events")]]))
             return
         entries = self.s.entries(eid)
         active = [r for r in entries if r["status"] == "confirmed"]
@@ -348,7 +348,48 @@ class App:
                       [("Завершить", f"complete:{eid}"), ("Отменить турнир", f"cancel_event:{eid}")],
                       [("Рассылка игрокам", f"broadcast_event:{eid}"), ("Закрепить", f"pin:{eid}")],
                       [("Добавить игрока", f"add:{eid}")],
+                      *([[("Срок оплаты", f"pay_setup:{eid}")]] if e["status"] in ("published", "closed") else []),
                   ]))
+
+    def payment_timer_callback(self, uid, parts):
+        eid = int(parts[1])
+        timer = self.s.payment_timer(eid)
+        if parts[0] == "pay_setup":
+            if self.s.event(eid)["status"] not in ("published", "closed", "completed"):
+                raise RuleError("Срок оплаты доступен только для опубликованного или проведённого турнира.")
+            if timer and timer["state"] in ("armed", "expired"):
+                due = datetime.fromtimestamp(timer["due"], TZ).strftime("%d.%m %H:%M")
+                status = f"Срок оплаты: {due} (Дубай)." if timer["state"] == "armed" else "Срок оплаты истёк. Организатор таймера может выбрать действие в уведомлении."
+                self.send(uid, status, kb([[("К турниру", f"ae:{eid}")]]))
+                return
+            version = timer["version"] if timer else 0
+            prompt = "Напомнить вам по истечении срока оплаты через…"
+            action = "start"
+        else:
+            version = int(parts[2])
+            action = parts[3]
+            if action != "more":
+                if action not in ("start", "extend", "remind", "skip"):
+                    raise RuleError("Кнопка устарела.")
+                hours = int(parts[4]) if action in ("start", "extend") else None
+                due = self.s.payment_timer_action(uid, eid, version, action, hours)
+                if action in ("start", "extend"):
+                    until = datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M")
+                    response = f"Срок оплаты: {until} (Дубай). Тогда бот напомнит вам, а не игрокам."
+                elif action == "remind":
+                    response = "Запрошено личное напоминание только подтвердившим участие без отметки об оплате."
+                else:
+                    response = "Пропущено. Игрокам ничего не отправлено."
+                self.send(uid, response, kb([[("К турниру", f"ae:{eid}")]]))
+                return
+            if (not timer or timer["version"] != version or timer["admin_id"] != uid or
+                    timer["state"] != "expired" or self.s.event(eid)["status"] not in ("published", "closed", "completed")):
+                raise RuleError("Кнопка устарела или предназначена другому администратору.")
+            prompt = "На сколько продлить срок оплаты с этого момента?"
+            action = "extend"
+        self.send(uid, f"Турнир №{eid}. {prompt}",
+                  kb([[(f"{hours} ч", f"pay:{eid}:{version}:{action}:{hours}") for hours in (1, 2, 3, 4)],
+                      [("К турниру", f"ae:{eid}")]]))
 
     def users_page(self, uid, page, eid=None):
         self.admin(uid)
@@ -1246,6 +1287,8 @@ class App:
             self.wizard_prompt(uid, {"kind": "wizard", "index": 0, "data": {}})
         elif a == "ae":
             self.admin_event(uid, int(p[1]))
+        elif a in ("pay_setup", "pay"):
+            self.payment_timer_callback(uid, p)
         elif a == "preview":
             self.show_event(uid, int(p[1]))
         elif a == "edit":
@@ -1403,10 +1446,16 @@ class App:
             elif q:
                 uid = q["from"]["id"]
                 private = q.get("message", {}).get("chat", {}).get("type") == "private"
+                chat = q.get("message", {}).get("chat", {}).get("id")
+                if not private and chat and chat == int(self.s.get_setting("group_id", self.group) or 0):
+                    self.s.group_activity(chat, uid, self.s.clock())
                 self.callback(q)
             elif m and not m["from"].get("is_bot"):
                 uid = m["from"]["id"]
                 private = m["chat"]["type"] == "private"
+                chat = m["chat"].get("id")
+                if not private and chat and chat == int(self.s.get_setting("group_id", self.group) or 0):
+                    self.s.group_activity(chat, uid, m.get("date"))
                 self.handle_message(m)
         except (RuleError, ValueError, KeyError, IndexError) as exc:
             error = str(exc) if isinstance(exc, RuleError) else "Кнопка или ввод устарели. Откройте /start."
@@ -1429,9 +1478,31 @@ class App:
                 except APIError:
                     pass
 
+    def deliver_vacancies(self):
+        for n in self.s.vacancy_tasks():
+            try:
+                if n['message_id']:
+                    self.edit('editMessageText', chat_id=n['user_id'], message_id=n['message_id'],
+                              text=esc(n['text']), parse_mode='HTML', reply_markup=n['keyboard'])
+                    mid = n['message_id']
+                else:
+                    mid = self.send(n['user_id'], esc(n['text']), n['keyboard'])['message_id']
+                self.s.vacancy_result(n, mid)
+            except APIError as exc:
+                self.s.vacancy_result(n, error=f'Telegram {exc.code}', permanent=exc.code in (400,403) or n['attempts']>=7,
+                                      retry_after=exc.retry_after)
+                if exc.code == 429:
+                    self.s.setting('telegram_retry_until', self.s.clock()+(exc.retry_after or 30))
+                    return False
+
     def deliver(self):
+        if self.s.get_setting('telegram_retry_until', 0)>self.s.clock():
+            return
+        if self.deliver_vacancies() is False:
+            return
         for n in self.s.due_notifications():
-            if not self.s.notification_valid(n):
+            if ((n["kind"] == "payment_expiry" and n["user_id"] not in self.admins)
+                    or not self.s.notification_valid(n)):
                 self.s.notification_result(n, "cancelled")
                 continue
             try:
