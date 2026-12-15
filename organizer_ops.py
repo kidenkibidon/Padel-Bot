@@ -75,6 +75,7 @@ class OrganizerOps:
         if old_uid is not None and (not outgoing or outgoing["status"] != "confirmed"):
             raise RuleError("Заменяемого игрока уже нет в основном составе.")
         count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed'", (eid,)).fetchone()[0]
+        count += self._guest_count(c, eid)
         if count - int(outgoing is not None) >= e["capacity"]:
             raise RuleError("Свободных мест нет. Откройте карточку игрока для замены.")
         def snapshot(r):

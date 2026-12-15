@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from core import RuleError, Store, level_for_rating
-from bot import App, APIError, FIELDS
+from bot import App, APIError, FIELDS, telegram_length
 
 
 class FakeAPI:
@@ -66,6 +66,51 @@ class DomainTests(unittest.TestCase):
                            {"text": "Не иду", "callback_data": f"no:{self.eid}"},
                            {"text": "Не уверен", "callback_data": f"queue:{self.eid}"}],
                           [{"text": "Списки игроков", "callback_data": f"list:{self.eid}:0"}]])
+
+    def test_optional_nickname_changes_only_public_label(self):
+        self.s.join(self.eid, 1, "go")
+        before = self.s.rating_profile(1)
+        self.repeat_click("nickname", uid=1)
+        self.app.handle({"message": {"from": {"id": 1, "first_name": "Original"}, "text":"Капитан <Тест>",
+                                     "chat": {"id": 1, "type": "private"}}})
+        self.assertEqual(self.s.user(1)["display"], "Original")
+        self.assertEqual(self.s.rating_profile(1), before)
+        self.assertIn("Капитан &lt;Тест&gt;", self.app.card_text(self.s.event(self.eid)))
+        self.repeat_click("nickname", uid=1)
+        self.repeat_click("nickname_clear", uid=1)
+        self.assertFalse(self.s.user(1)["nickname"])
+        self.assertIn(self.s.user(1)["display"], self.app.card_text(self.s.event(self.eid)))
+
+    def test_guest_signup_reserves_seat_without_user_or_dm(self):
+        self.repeat_click(f"ae:{self.eid}")
+        self.repeat_click(self.repeat_buttons()["Добавить гостя без регистрации"])
+        self.repeat_text("Зоя | 3.50")
+        guest = self.s.signup_guests(self.eid)[0]
+        self.assertEqual(guest["name"], "Зоя")
+        self.assertIn(f"g:{guest['id']}", self.app.live_names(self.eid, self.s.live_rounds(self.eid)))
+        self.assertIn("Зоя · гость", self.app.roster_text(self.eid)[0])
+        for uid in (1,2,3):
+            self.assertEqual(self.s.join(self.eid, uid, "go"), "confirmed")
+        self.assertEqual(self.s.join(self.eid, 4, "go"), "ready")
+        self.assertEqual(len(self.s.entries(self.eid)), 4)
+        self.assertIn("Идут: 4/4", self.app.card_text(self.s.event(self.eid)))
+        self.assertNotIn("3.50", self.app.card_text(self.s.event(self.eid)))
+        with self.assertRaisesRegex(RuleError, "Нет свободных"):
+            self.s.signup_guest(999, self.eid, "Лея", 2.5)
+        self.s.remove_signup_guest(999, self.eid, guest["id"])
+        self.assertEqual(self.s.join(self.eid, 4, "go"), "confirmed")
+
+    def test_photo_caption_keeps_full_roster_via_button(self):
+        entries = [dict(status="confirmed",display="🟠"*30,full_name="",level="B",user_id=i) for i in range(1,25)]
+        e = self.s.event(self.eid)
+        caption = self.app.card_text(e, entries, budget=1024)
+        self.assertLessEqual(telegram_length(caption), 1024)
+        self.assertIn("Полный список", caption)
+        self.app.handle({"callback_query": {"id":"q", "from":{"id":1,"first_name":"P"},
+            "data":f"list:{self.eid}:0", "message":{"message_id":42,"photo":[{"file_id":"p"}],
+                                                   "chat":{"id":1,"type":"private"}}}})
+        self.assertEqual(self.api.calls[-1][0], "sendMessage")
+        self.assertIn("Состав турнира", self.api.calls[-1][1]["text"])
 
     def test_profile_unique_after_username_change(self):
         self.s.touch_user({"id": 1, "first_name": "New", "username": "new_name"}, True)
@@ -325,12 +370,15 @@ class DomainTests(unittest.TestCase):
         self.app.refresh()
         e = self.s.event(self.eid)
         self.assertIsNotNone(e["photo_msg"])
-        self.assertIsNotNone(e["roster_msg"])
+        self.assertEqual(e["photo_msg"], e["roster_msg"])
+        photo = next(p for m,p in self.api.calls if m == "sendPhoto")
+        self.assertIn("PADEL ESCAPE", photo["caption"])
+        self.assertEqual(photo["reply_markup"], self.app.event_keyboard(self.eid))
         self.s.join(self.eid, 1, "go")
         self.app.refresh()
         self.assertEqual(sum(m == "sendPhoto" for m,p in self.api.calls), 1)
-        self.assertEqual(sum(m == "sendMessage" for m,p in self.api.calls), 1)
-        self.assertTrue(any(m == "editMessageText" for m,p in self.api.calls))
+        self.assertEqual(sum(m == "sendMessage" for m,p in self.api.calls), 0)
+        self.assertTrue(any(m == "editMessageMedia" and "Идут: 1/4" in p["media"]["caption"] for m,p in self.api.calls))
 
     def test_broadcast_is_private_and_not_sent_without_confirm(self):
         self.app.admin_callback(999, ["broadcast"])
@@ -597,8 +645,8 @@ class DomainTests(unittest.TestCase):
         self.app.refresh()
         group_cards = [(method, call) for method, call in self.api.calls
                        if call.get("chat_id") == -123 and method in ("sendMessage", "sendPhoto")]
-        # The existing publisher sends the normal photo + roster, not private setup messages.
-        self.assertEqual([method for method, _ in group_cards], ["sendPhoto", "sendMessage"])
+        self.assertEqual([method for method, _ in group_cards], ["sendPhoto"])
+        self.assertIn("PADEL ESCAPE", group_cards[0][1]["caption"])
 
     def test_repeat_manual_date_validation_private_cancel_and_save_draft(self):
         self.repeat_click(f"repeat:{self.eid}", uid=1)

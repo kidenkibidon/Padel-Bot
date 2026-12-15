@@ -19,6 +19,60 @@ class LiveRounds:
                 event_id INTEGER NOT NULL REFERENCES events(id), round_no INTEGER NOT NULL, matches TEXT NOT NULL,
                 PRIMARY KEY(event_id,round_no));
             """)
+            columns = {r[1] for r in c.execute("PRAGMA table_info(live_round_guests)")}
+            if "signed_up" not in columns:
+                c.execute("ALTER TABLE live_round_guests ADD COLUMN signed_up INTEGER NOT NULL DEFAULT 0")
+
+    @staticmethod
+    def _guest_count(c, eid):
+        return c.execute("SELECT count(*) FROM live_round_guests WHERE event_id=? AND signed_up=1", (eid,)).fetchone()[0]
+
+    def signup_guests(self, eid):
+        with self.db() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT id,name FROM live_round_guests WHERE event_id=? AND signed_up=1 ORDER BY id", (eid,))]
+
+    def signup_guest(self, actor, eid, name, rating):
+        from core import RuleError
+        name = " ".join(name.split()) if isinstance(name,str) else ""
+        if (not 1 <= len(name) <= 60 or type(rating) not in (int,float)
+                or not math.isfinite(rating) or not 0 <= rating <= 7):
+            raise RuleError("Введите имя (до 60 символов) и рейтинг от 0 до 7.")
+        with self.db() as c:
+            event = self._event(c, eid)
+            if event["status"] not in ("draft", "published", "closed"):
+                raise RuleError("Гостя можно добавить в черновик, открытый или закрытый турнир.")
+            old = c.execute("SELECT id,rating,signed_up FROM live_round_guests WHERE event_id=? AND name_key=?",
+                            (eid, name.casefold())).fetchone()
+            if old and old["rating"] != rating:
+                raise RuleError("Гость с таким именем уже есть с другим рейтингом.")
+            if old and old["signed_up"]:
+                return
+            count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
+            if count + self._guest_count(c, eid) >= event["capacity"]:
+                raise RuleError("Нет свободных мест. Проверьте лимит турнира.")
+            c.execute("""INSERT INTO live_round_guests(event_id,name,name_key,rating,signed_up) VALUES(?,?,?,?,1)
+                      ON CONFLICT(event_id,name_key) DO UPDATE SET signed_up=1""", (eid,name,name.casefold(),rating))
+            self._live_bump(c, eid, self._live_data(c, eid))
+            c.execute("UPDATE events SET dirty=1 WHERE id=?", (eid,))
+            self.audit(c,actor,"signup_guest",eid)
+
+    def remove_signup_guest(self, actor, eid, gid):
+        from core import RuleError
+        with self.db() as c:
+            e = self._event(c, eid)
+            if e["status"] not in ("draft", "published", "closed"):
+                raise RuleError("Турнир уже завершён или отменён.")
+            data = self._live_data(c, eid)
+            if f"g:{gid}" in data["games"]:
+                raise RuleError("У гостя уже есть сыгранный раунд. Сначала исправьте состав раунда.")
+            result = c.execute("DELETE FROM live_round_guests WHERE id=? AND event_id=? AND signed_up=1", (gid,eid))
+            if not result.rowcount:
+                raise RuleError("Гость уже удалён.")
+            self._live_bump(c, eid, data)
+            c.execute("UPDATE events SET dirty=1 WHERE id=?", (eid,))
+            self.audit(c, actor, "remove_signup_guest", eid)
+            self._fill(c, eid)
 
     def _live_event(self, c, eid):
         from core import RuleError

@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import time
+import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import contextmanager, nullcontext
@@ -108,6 +109,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             """)
         with self.db() as c:
             columns = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+            if "nickname" not in columns:
+                c.execute("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
             if "rating_seed" not in columns:
                 c.execute("ALTER TABLE users ADD COLUMN rating_seed REAL")
                 # Initialize genuinely old schemas only. A deploy must not re-seed
@@ -178,6 +181,22 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             result["declared_level"] = result["level"]
             result["level"] = self._effective_level(c, uid, result["level"])
             return result
+
+    def set_nickname(self, uid, text):
+        if type(text) is not str:
+            raise RuleError("Пришлите никнейм текстом.")
+        normalized = unicodedata.normalize("NFC", text)
+        if any(unicodedata.category(ch).startswith("C") and not ch.isspace() for ch in normalized):
+            raise RuleError("Уберите невидимые символы из никнейма.")
+        name = " ".join(normalized.split())
+        if len(name) > 30 or (text and not name) or name.startswith("/"):
+            raise RuleError("Введите от 1 до 30 символов или выберите «Убрать никнейм».")
+        with self.db() as c:
+            result = c.execute("UPDATE users SET nickname=? WHERE id=? AND level IS NOT NULL", (name, uid))
+            if not result.rowcount:
+                raise RuleError("Сначала зарегистрируйтесь через /start.")
+            c.execute("""UPDATE events SET dirty=1 WHERE status IN ('published','closed')
+                         AND id IN (SELECT event_id FROM entries WHERE user_id=?)""", (uid,))
 
     def _effective_level(self, c, uid, fallback):
         rating = c.execute("SELECT rating,rated_events FROM player_ratings WHERE user_id=?", (uid,)).fetchone()
@@ -310,7 +329,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
                 if old["status"] != "draft":
                     self.validate(data)
-                if (data.get("capacity") or 0) < occupied:
+                if (data.get("capacity") or 0) < occupied + self._guest_count(c, eid):
                     raise RuleError("Новый лимит меньше числа занятых и зарезервированных мест.")
                 if old["currency"] != (data.get("currency") or "") and c.execute(
                     "SELECT 1 FROM entries WHERE event_id=? AND paid=1 LIMIT 1", (eid,)
@@ -524,7 +543,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
     def leaderboard(self, level=None):
         with self.db() as c:
             rows = [dict(r) for r in c.execute("""
-                SELECT r.*,u.display,u.level AS declared_level FROM player_ratings r
+                SELECT r.*,COALESCE(NULLIF(u.nickname,''),u.display) AS display,u.level AS declared_level FROM player_ratings r
                 JOIN users u ON u.id=r.user_id WHERE r.rated_events>0 ORDER BY r.rating DESC,r.user_id
             """)]
             for row in rows:
@@ -608,7 +627,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     def entries(self, eid):
         with self.db() as c:
-            rows = [dict(r) for r in c.execute("""SELECT en.*,u.username,u.display,u.full_name,u.level,u.dm_error
+            rows = [dict(r) for r in c.execute("""SELECT en.*,u.username,COALESCE(NULLIF(u.nickname,''),u.display) AS display,u.nickname,u.full_name,u.level,u.dm_error
               FROM entries en JOIN users u ON en.user_id=u.id WHERE event_id=?
               ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'offered' THEN 1 WHEN 'ready' THEN 2
               WHEN 'unsure' THEN 3 ELSE 4 END, COALESCE(ready_at,joined_at),user_id""", (eid,))]
@@ -648,6 +667,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             if protect_confirmed and old and old["status"] == "confirmed" and choice in ("no", "queue"):
                 raise RuleError("У вас подтверждённое место. Нажмите кнопку ещё раз: бот предложит подтверждение в личном чате.")
             occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed' AND user_id!=?", (eid, uid)).fetchone()[0]
+            occupied += self._guest_count(c, eid)
             if choice == "no":
                 status = "declined"
             elif choice == "queue":

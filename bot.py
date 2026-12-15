@@ -4,6 +4,7 @@ import fcntl
 import html
 import json
 import logging
+import re
 import os
 import secrets
 import signal
@@ -53,6 +54,10 @@ def esc(v):
     return html.escape(str(v), quote=True)
 
 
+def telegram_length(text):
+    return len(html.unescape(re.sub(r"<[^>]*>", "", text)).encode("utf-16-le")) // 2
+
+
 def money(cents):
     return f"{cents / 100:.2f}"
 
@@ -63,7 +68,7 @@ def kb(rows):
 
 def player(r):
     # Public lists use plain profile names, without mentions or profile links.
-    name = (r.get("display") or "Игрок").replace("@", "＠")
+    name = (r.get("nickname") or r.get("display") or "Игрок").replace("@", "＠")
     return esc(name) + " · " + esc(r.get("level") or "—")
 
 
@@ -169,14 +174,26 @@ class App(LiveRoundUI, CourtCatalogUI):
         rows = [[("Ближайшие турниры", "events"), ("Мои регистрации", "mine")],
                 [("Моя очередь", "waiting"), ("Мой профиль", "profile")],
                 [("Мой Рейтинг 🏆", "ranking:all:0"), ("Мои результаты", "history:0")]]
+        if (self.s.user(uid) or {}).get("level"):
+            rows.append([("Никнейм", "nickname")])
         if uid in self.admins:
             rows.append([("Как считается рейтинг", "rating_rules")])
             rows.append([("Админка", "admin")])
         return self.send(uid, "🎾 <b>PADEL ESCAPE</b>\nВыберите действие:", kb(rows))
 
-    def card_text(self, e, entries=None, organizer=False):
+    def public_roster(self, eid):
+        return self.s.entries(eid) + [
+            dict(user_id=None, full_name="", display=g["name"], level=None, status="confirmed", guest=True)
+            for g in self.s.signup_guests(eid)
+        ]
+
+    def card_text(self, e, entries=None, organizer=False, budget=3600):
         raw = json.loads(e["data"])
-        entries = self.s.entries(e["id"]) if entries is None else entries
+        if budget <= 1024:
+            e = {**e, **{key: ((e.get(key) or "")[:limit-1] + "…")
+                         for key, limit in (("format", 48), ("court", 65), ("included", 120))
+                         if len(e.get(key) or "") > limit}}
+        entries = self.public_roster(e["id"]) if entries is None else entries
         n = sum(r["status"] == "confirmed" for r in entries)
         waiting = sum(r["status"] == "ready" for r in entries)
         unsure = sum(r["status"] == "unsure" for r in entries)
@@ -216,25 +233,27 @@ class App(LiveRoundUI, CourtCatalogUI):
         if e["status"] not in ("draft", "trash"):
             signups.append(f"<b>Идут: {n}/{e['capacity']}</b>\nОчередь: {waiting} · Не уверены: {unsure} · Не идут: {no}")
         text = "\n\n".join("\n".join(block) for block in (lines, details, venue, participation, signups) if block)
-        # Keep public summaries within Telegram's message size. Full names remain in paginated lists.
+        # Keep full names in the paginated list; leave room for its pointer in photo captions.
+        suffix = "\n… Полный список — по кнопке ниже."
         for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Не уверены", ("unsure",)), ("Не идут", ("declined",))):
             selected = [r for r in entries if r["status"] in states]
             if not selected:
                 continue
             heading = f"\n\n<b>{title}</b>"
-            if len(text + heading) > 3600:
-                break
-            text += heading
             for index, r in enumerate(selected, 1):
                 compact = dict(r)
                 compact["full_name"] = compact["full_name"][:30]
                 compact["display"] = compact["display"][:30]
-                line = f"\n{index}. {'☑️ ' if r['user_id'] in checked else ''}{player(compact)}"
+                if compact.get("nickname"):
+                    compact["nickname"] = compact["nickname"][:30]
+                label = (esc(compact["display"].replace("@", "＠")) + " · гость") if r.get("guest") else player(compact)
+                line = f"\n{index}. {'☑️ ' if r['user_id'] in checked else ''}{label}"
+                if index == 1:
+                    line = heading + line
                 if r["status"] in ("unsure", "offered"):
                     line += " · " + LABELS[r["status"]]
-                if len(text + line) > 3600:
-                    text += "\n… Полный список — по кнопке ниже."
-                    break
+                if telegram_length(text + line + suffix) > budget:
+                    return text + suffix
                 text += line
         return text
 
@@ -243,13 +262,14 @@ class App(LiveRoundUI, CourtCatalogUI):
                   [("Списки игроков", f"list:{eid}:0")]])
 
     def roster_text(self, eid, page=0):
-        entries = self.s.entries(eid)
+        entries = self.public_roster(eid)
         pages = max(1, (len(entries) + 14) // 15)
         page = min(max(0, page), pages - 1)
         lines = [f"<b>Состав турнира</b> · {page+1}/{pages}"]
         selected = entries[page*15:(page+1)*15]
         for index, r in enumerate(selected, page*15+1):
-            lines.append(f"{index}. {player(r)} — {LABELS[r['status']]}")
+            label = esc(r["display"].replace("@", "＠")) + " · гость" if r.get("guest") else player(r)
+            lines.append(f"{index}. {label} — {LABELS[r['status']]}")
         if not entries:
             lines.append("Пока никто не записался.")
         rows = []
@@ -263,14 +283,19 @@ class App(LiveRoundUI, CourtCatalogUI):
         rows.append([("Открыть турнир", f"event:{eid}")])
         return "\n".join(lines), kb(rows)
 
+    def send_photo_card(self, chat, event, keyboard):
+        return self.api.call("sendPhoto", chat_id=chat, photo=event["photo"],
+                             caption=self.card_text(event, budget=1024), parse_mode="HTML",
+                             **({"reply_markup": keyboard} if keyboard else {}))
+
     def show_event(self, uid, eid):
         e = self.s.event(eid)
         if e["status"] in ("draft", "trash") and uid not in self.admins:
             raise RuleError("Турнир ещё не опубликован.")
+        keyboard = self.event_keyboard(eid) if e["status"] not in ("draft", "trash") else None
         if e.get("photo"):
-            # A separate text message keeps full details and rosters out of photo caption limits.
-            self.api.call("sendPhoto", chat_id=uid, photo=e["photo"])
-        return self.send(uid, self.card_text(e), self.event_keyboard(eid) if e["status"] not in ("draft", "trash") else None)
+            return self.send_photo_card(uid, e, keyboard)
+        return self.send(uid, self.card_text(e), keyboard)
 
     def refresh(self):
         for e in self.s.events():
@@ -278,27 +303,55 @@ class App(LiveRoundUI, CourtCatalogUI):
                 continue
             try:
                 group = self.group_id()
+                eid = e["id"]
+                keyboard = self.event_keyboard(eid)
+                if not e["roster_msg"] and not e["photo_msg"] and e.get("photo"):
+                    message = self.send_photo_card(group, e, keyboard)
+                    with self.s.db() as c:
+                        c.execute("UPDATE events SET roster_msg=?,photo_msg=?,dirty=0 WHERE id=?",
+                                  (message["message_id"], message["message_id"], eid))
+                    continue
+                if e["roster_msg"] and e["roster_msg"] == e["photo_msg"]:
+                    if e.get("photo"):
+                        self.edit("editMessageMedia", chat_id=group, message_id=e["roster_msg"],
+                                  media={"type":"photo","media":e["photo"],"caption":self.card_text(e,budget=1024),
+                                         "parse_mode":"HTML"}, reply_markup=keyboard)
+                        with self.s.db() as c:
+                            c.execute("UPDATE events SET dirty=0 WHERE id=?", (eid,))
+                    else:
+                        # Telegram can't turn a photo message back into a text-only card.
+                        message = self.send(group, self.card_text(e), keyboard)
+                        with self.s.db() as c:
+                            c.execute("UPDATE events SET roster_msg=?,photo_msg=NULL,dirty=0 WHERE id=?",
+                                      (message["message_id"], eid))
+                        try:
+                            self.api.call("deleteMessage", chat_id=group, message_id=e["roster_msg"])
+                        except APIError:
+                            self.edit("editMessageReplyMarkup", chat_id=group, message_id=e["roster_msg"],
+                                      reply_markup={"inline_keyboard":[]})
+                    continue
+                # Keep older two-message cards, and any pinned roster message, intact.
                 if e.get("photo") and not e["photo_msg"]:
                     photo = self.api.call("sendPhoto", chat_id=group, photo=e["photo"])
                     with self.s.db() as c:
-                        c.execute("UPDATE events SET photo_msg=? WHERE id=?", (photo["message_id"], e["id"]))
+                        c.execute("UPDATE events SET photo_msg=? WHERE id=?", (photo["message_id"], eid))
                 elif e.get("photo") and e["photo_msg"]:
                     self.edit("editMessageMedia", chat_id=group, message_id=e["photo_msg"],
                               media={"type": "photo", "media": e["photo"]})
                 elif not e.get("photo") and e["photo_msg"]:
                     self.api.call("deleteMessage", chat_id=group, message_id=e["photo_msg"])
                     with self.s.db() as c:
-                        c.execute("UPDATE events SET photo_msg=NULL WHERE id=?", (e["id"],))
+                        c.execute("UPDATE events SET photo_msg=NULL WHERE id=?", (eid,))
                 if not e["roster_msg"]:
-                    r = self.send(group, self.card_text(e), self.event_keyboard(e["id"]))
+                    r = self.send(group, self.card_text(e), keyboard)
                     with self.s.db() as c:
-                        c.execute("UPDATE events SET roster_msg=?,dirty=0 WHERE id=?", (r["message_id"], e["id"]))
+                        c.execute("UPDATE events SET roster_msg=?,dirty=0 WHERE id=?", (r["message_id"], eid))
                 else:
                     self.edit("editMessageText", chat_id=group, message_id=e["roster_msg"],
                               text=self.card_text(e), parse_mode="HTML",
-                              link_preview_options={"is_disabled": True}, reply_markup=self.event_keyboard(e["id"]))
+                              link_preview_options={"is_disabled": True}, reply_markup=keyboard)
                     with self.s.db() as c:
-                        c.execute("UPDATE events SET dirty=0 WHERE id=?", (e["id"],))
+                        c.execute("UPDATE events SET dirty=0 WHERE id=?", (eid,))
             except (APIError, RuleError) as exc:
                 LOG.warning("Card update failed for event %s: %s", e["id"], exc)
 
@@ -374,7 +427,8 @@ class App(LiveRoundUI, CourtCatalogUI):
         e = self.s.event(eid)
         if e["status"] in ("draft", "trash"):
             rows = ([[("Продолжить", f"edit:{eid}"), ("Предпросмотр", f"preview:{eid}")],
-                     [("Опубликовать", f"publish:{eid}"), ("В корзину", f"trash_draft:{eid}")]]
+                     [("Опубликовать", f"publish:{eid}"), ("В корзину", f"trash_draft:{eid}")],
+                      [("Добавить гостя без регистрации", f"signup_guest:{eid}"), ("Гости", f"signup_guests:{eid}")]]
                     if e["status"] == "draft" else
                     [[("Восстановить", f"restore_draft:{eid}"), ("Удалить навсегда", f"delete_draft:{eid}")]])
             self.send(uid, self.card_text(e, organizer=True), kb(rows))
@@ -409,6 +463,8 @@ class App(LiveRoundUI, CourtCatalogUI):
                       [("Завершить", f"complete:{eid}"), ("Отменить турнир", f"cancel_event:{eid}")],
                       [("Рассылка игрокам", f"broadcast_event:{eid}"), ("Закрепить", f"pin:{eid}")],
                       [("Добавить игрока", f"add:{eid}")],
+                      *([[("Добавить гостя без регистрации", f"signup_guest:{eid}"), ("Гости", f"signup_guests:{eid}")]]
+                         if e["status"] in ("published", "closed") else []),
                       *([[("Срок оплаты", f"pay_setup:{eid}")]] if e["status"] in ("published", "closed") else []),
                   ]))
 
@@ -465,7 +521,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         buttons = []
         for r in rows[page*10:(page+1)*10]:
             rid = r.get("user_id", r.get("id"))
-            label = (r.get("full_name") or r.get("username") or r["display"])[:35]
+            label = (r.get("nickname") or r.get("full_name") or r.get("username") or r["display"])[:35]
             if eid is not None:
                 label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
             if rid in checked:
@@ -1155,8 +1211,29 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.s.session(uid, session)
             self.level_prompt(uid)
             return
+        if kind == "nickname":
+            if not text:
+                raise RuleError("Пришлите никнейм текстом.")
+            self.s.set_nickname(uid, text)
+            self.s.session(uid, clear=True)
+            self.send(uid, "Никнейм сохранён.")
+            self.menu(uid)
+            return
         self.admin(uid)
-        if kind == "court_template":
+        if kind == "signup_guest":
+            eid = session["eid"]
+            name, sep, rating = text.rpartition("|")
+            try:
+                if not sep:
+                    raise ValueError
+                number = float(rating.strip().replace(",", "."))
+            except ValueError:
+                raise RuleError("Введите имя и рейтинг через |. Например: Анна | 3.50.") from None
+            self.s.signup_guest(uid, eid, name, number)
+            self.s.session(uid, clear=True)
+            self.send(uid, "Гость добавлен и занимает одно место в турнире.")
+            self.admin_event(uid, eid)
+        elif kind == "court_template":
             self.court_message(uid, session, m)
         elif kind == "live_round":
             self.live_message(uid, session, text)
@@ -1389,6 +1466,26 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.event_list(uid, parts[1], int(parts[2]))
         elif action == "history":
             self.personal_history(uid, int(parts[1]))
+        elif action == "nickname":
+            u = self.s.user(uid)
+            if not u or not u["level"]:
+                self.start_registration(uid)
+                return
+            self.pause_wizard(uid)
+            self.s.session(uid, {"kind": "nickname"})
+            name = esc((u["nickname"] or u["display"]).replace("@", "＠"))
+            self.send(uid, f"Сейчас отображается: <b>{name}</b>\n"
+                      "Пришлите имя или ник до 30 символов. Он будет виден в составе турнира и рейтинге.",
+                      kb(([[("Убрать никнейм", "nickname_clear")]] if u["nickname"] else [])
+                         + [[("Назад", "nickname_cancel")]]))
+        elif action in ("nickname_clear", "nickname_cancel"):
+            if (self.s.session(uid) or {}).get("kind") != "nickname":
+                raise RuleError("Откройте «Никнейм» заново.")
+            if action == "nickname_clear":
+                self.s.set_nickname(uid, "")
+                self.send(uid, "Никнейм убран. Снова показываю имя из Telegram.")
+            self.s.session(uid, clear=True)
+            self.menu(uid)
         elif action == "profile":
             u = self.s.user(uid)
             if not u["level"]:
@@ -1437,8 +1534,11 @@ class App(LiveRoundUI, CourtCatalogUI):
             if self.s.event(eid)["status"] == "draft" and uid not in self.admins:
                 raise RuleError("Турнир ещё не опубликован.")
             text, keyboard = self.roster_text(eid, int(parts[2]))
-            self.edit("editMessageText", chat_id=uid, message_id=q["message"]["message_id"],
-                      text=text, parse_mode="HTML", reply_markup=keyboard)
+            if q["message"].get("photo"):
+                self.send(uid, text, keyboard)
+            else:
+                self.edit("editMessageText", chat_id=uid, message_id=q["message"]["message_id"],
+                          text=text, parse_mode="HTML", reply_markup=keyboard)
         else:
             self.admin_callback(uid, parts)
 
@@ -1457,6 +1557,25 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.pause_wizard(uid)
             self.wizard_prompt(uid, {"kind": "wizard", "index": 0, "data": {}})
         elif a == "ae":
+            self.admin_event(uid, int(p[1]))
+        elif a == "signup_guest":
+            eid = int(p[1])
+            self.pause_wizard(uid)
+            self.s.session(uid, {"kind":"signup_guest", "eid":eid})
+            self.send(uid, "Введите имя и рейтинг гостя: <code>Анна | 3.50</code> (рейтинг от 0 до 7). "
+                           "Гость занимает место, но не получает личный профиль или сообщения. /cancel — отмена.")
+        elif a == "signup_guests":
+            eid = int(p[1])
+            guests = self.s.signup_guests(eid)
+            rows = [[(f"Убрать: {g['name'][:38]}", f"signup_guest_confirm:{eid}:{g['id']}")] for g in guests]
+            rows.append([("К турниру", f"ae:{eid}")])
+            self.send(uid, f"Гости без регистрации: {len(guests)}", kb(rows))
+        elif a == "signup_guest_confirm":
+            eid, gid = int(p[1]), int(p[2])
+            self.send(uid, "Убрать гостя из состава и освободить место?",
+                      kb([[("Убрать гостя", f"signup_guest_remove:{eid}:{gid}"), ("Назад", f"signup_guests:{eid}")]]))
+        elif a == "signup_guest_remove":
+            self.s.remove_signup_guest(uid, int(p[1]), int(p[2]))
             self.admin_event(uid, int(p[1]))
         elif a in ("pay_setup", "pay"):
             self.payment_timer_callback(uid, p)

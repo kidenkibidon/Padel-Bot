@@ -51,7 +51,7 @@ class NotificationRules:
         if e['status'] != 'published' or self.clock() >= min(e['start'], e['close_at']):
             return 0
         occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed'", (e['id'],)).fetchone()[0]
-        return max(0, e['capacity'] - occupied)
+        return max(0, e['capacity'] - occupied - self._guest_count(c, e['id']))
 
     def _fill(self, c, eid):
         """Notify, never reserve a place or promote an entry without consent."""
