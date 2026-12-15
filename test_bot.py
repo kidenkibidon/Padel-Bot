@@ -49,6 +49,24 @@ class DomainTests(unittest.TestCase):
         for uid in range(1, 5):
             self.s.join(self.eid, uid, "go")
 
+    def test_tournament_card_uses_reference_sections_without_changing_names_or_buttons(self):
+        for uid, status in ((1, "go"), (2, "queue"), (3, "no")):
+            self.s.join(self.eid, uid, status)
+        e = self.s.event(self.eid)
+        card = self.app.card_text(e)
+        for token in ("PADEL ESCAPE · Mexicano", "Дубай", "Уровни:", "Court &amp; Club",
+                      "Открыть карту", "150.00 AED", "Включено:", "4 игроков · 1 корт",
+                      "Запись открыта", "Идут: 1/4", "<b>Идут</b>", "Player 1"):
+            self.assertIn(token, card)
+        self.assertIn("Уровни: C\n\n📍", card)
+        self.assertIn("с человека\n✅ Включено:", card)
+        self.assertNotIn("T-00001", card)
+        self.assertEqual(self.app.event_keyboard(self.eid)["inline_keyboard"],
+                         [[{"text": "Иду", "callback_data": f"go:{self.eid}"},
+                           {"text": "Не иду", "callback_data": f"no:{self.eid}"},
+                           {"text": "Не уверен", "callback_data": f"queue:{self.eid}"}],
+                          [{"text": "Списки игроков", "callback_data": f"list:{self.eid}:0"}]])
+
     def test_profile_unique_after_username_change(self):
         self.s.touch_user({"id": 1, "first_name": "New", "username": "new_name"}, True)
         self.s.register(1, "Different", "A")

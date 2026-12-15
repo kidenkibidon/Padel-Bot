@@ -138,35 +138,40 @@ class App(LiveRoundUI):
         unsure = sum(r["status"] == "unsure" for r in entries)
         no = sum(r["status"] == "declined" for r in entries)
         lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b>"]
+        details, venue, participation, signups = [], [], [], []
         checked = self.s.organizer_checked(e['id']) if organizer else set()
         if organizer:
             lines.append(f"Код турнира: <code>T-{e['id']:05d}</code>")
         if e.get("start"):
             start = datetime.fromtimestamp(e["start"], TZ)
-            lines.append(f"📅 {DAYS[start.weekday()]}, {start:%d.%m.%Y}")
+            details.append(f"📅 <b>{DAYS[start.weekday()]}, {start:%d.%m.%Y}</b>")
             end = start + timedelta(minutes=e.get("duration") or 0)
-            lines.append(f"🕒 {start:%H:%M}" + (f"–{end:%H:%M} · {e['duration']} мин" if e.get("duration") else "") + " · Дубай")
+            hours = f"{start:%H:%M}" + (f"–{end:%H:%M}" if e.get("duration") else "")
+            duration = f" · {e['duration']} мин" if e.get("duration") else ""
+            details.append(f"🕒 <b>{hours}</b>{duration} · Дубай")
         elif e.get("duration"):
-            lines.append(f"Продолжительность: {e['duration']} мин")
+            details.append(f"Продолжительность: {e['duration']} мин")
         if e.get("court"):
-            lines.append("📍 " + esc(e["court"]))
+            venue.append("📍 <b>" + esc(e["court"]) + "</b>")
         if e.get("location"):
-            lines.append(f'<a href="{esc(e["location"])}">🗺 Открыть карту</a>')
-        if e.get("capacity"):
-            lines.append(f"👥 {e['capacity']} игроков · {e['capacity']//4} корт(а/ов)")
+            venue.append(f'<a href="{esc(e["location"])}">🗺 Открыть карту</a>')
         if raw.get("levels"):
-            lines.append("Уровни: " + esc(", ".join(e["levels"])))
+            details.append("Уровни: " + esc(", ".join(e["levels"])))
         if raw.get("price") is not None:
-            lines.append(f"💰 {money(e['price'])} {esc(e.get('currency') or '')} с человека")
+            participation.append(f"💰 <b>{money(e['price'])} {esc(e.get('currency') or '')}</b> с человека")
         if e.get("included"):
-            lines.append("✅ Включено: " + esc(e["included"]))
+            participation.append("✅ Включено: " + esc(e["included"]))
+        if e.get("capacity"):
+            courts = e["capacity"] // 4
+            court_label = "корт" if courts == 1 else "корта" if 2 <= courts <= 4 else "кортов"
+            signups.append(f"👥 {e['capacity']} игроков · {courts} {court_label}")
         if raw.get("close_at"):
             close = datetime.fromtimestamp(e["close_at"], TZ).strftime("%d.%m %H:%M")
-            lines.append(f"Запись до {close} (Дубай)")
-        lines.append(f"<b>{STATUSES[e['status']]}</b>")
+            signups.append(f"Запись до {close} (Дубай)")
+        signups.append(f"<b>{STATUSES[e['status']]}</b>")
         if e["status"] not in ("draft", "trash"):
-            lines.append(f"Идут: {n}/{e['capacity']}\nОчередь: {waiting} · Не уверены: {unsure} · Не идут: {no}")
-        text = "\n".join(lines)
+            signups.append(f"<b>Идут: {n}/{e['capacity']}</b>\nОчередь: {waiting} · Не уверены: {unsure} · Не идут: {no}")
+        text = "\n\n".join("\n".join(block) for block in (lines, details, venue, participation, signups) if block)
         # Keep public summaries within Telegram's message size. Full names remain in paginated lists.
         for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Не уверены", ("unsure",)), ("Не идут", ("declined",))):
             selected = [r for r in entries if r["status"] in states]
