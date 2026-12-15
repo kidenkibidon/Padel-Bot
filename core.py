@@ -86,6 +86,9 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
               PRIMARY KEY(event_id,user_id));
             CREATE TABLE IF NOT EXISTS player_level_checks(
               user_id INTEGER PRIMARY KEY REFERENCES users(id), level TEXT NOT NULL, actor INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS player_chat_level_tags(
+              chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), level TEXT NOT NULL,
+              tag TEXT NOT NULL, retry_at REAL NOT NULL DEFAULT 0, PRIMARY KEY(chat_id,user_id));
             CREATE TABLE IF NOT EXISTS player_rating_adjustments(
               id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id),
               effective_at REAL NOT NULL,rating REAL NOT NULL);
@@ -254,7 +257,33 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 c.execute("INSERT OR REPLACE INTO player_level_checks VALUES(?,?,?)", (uid, level, actor))
             else:
                 c.execute("DELETE FROM player_level_checks WHERE user_id=?", (uid,))
+            c.execute("""UPDATE events SET dirty=1 WHERE status IN ('published','closed')
+                         AND id IN (SELECT event_id FROM entries WHERE user_id=?)""", (uid,))
             self.audit(c, actor, "verify_player_level", [uid, level, verified])
+
+    def roster_level_tag(self, chat, uid):
+        with self.db() as c:
+            row = c.execute("SELECT * FROM player_chat_level_tags WHERE chat_id=? AND user_id=?", (chat,uid)).fetchone()
+            return dict(row) if row else None
+
+    def keep_roster_level_tag(self, chat, uid, level, tag):
+        with self.db() as c:
+            c.execute("INSERT OR REPLACE INTO player_chat_level_tags VALUES(?,?,?,?,0)", (chat,uid,level,tag))
+
+    def forget_roster_level_tag(self, chat, uid, tag):
+        with self.db() as c:
+            c.execute("DELETE FROM player_chat_level_tags WHERE chat_id=? AND user_id=? AND tag=?", (chat,uid,tag))
+
+    def due_roster_level_tags(self):
+        with self.db() as c:
+            return [dict(r) for r in c.execute("""SELECT t.* FROM player_chat_level_tags t
+                LEFT JOIN player_level_checks v ON t.user_id=v.user_id
+                WHERE (v.level IS NULL OR v.level<>t.level) AND t.retry_at<=? ORDER BY t.retry_at LIMIT 6""", (self.clock(),))]
+
+    def delay_roster_level_tag(self, chat, uid, tag):
+        with self.db() as c:
+            c.execute("UPDATE player_chat_level_tags SET retry_at=? WHERE chat_id=? AND user_id=? AND tag=?",
+                      (self.clock()+900,chat,uid,tag))
 
     def change_player_level(self, actor, uid, level, token):
         if level not in LEVEL_START_RATINGS:
