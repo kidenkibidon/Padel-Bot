@@ -201,7 +201,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         no = sum(r["status"] == "declined" for r in entries)
         lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b>"]
         details, venue, participation, signups = [], [], [], []
-        checked = self.s.organizer_checked(e['id']) if organizer else set()
+        checked = self.s.verified_level_ids() if organizer else set()
         if organizer:
             lines.append(f"Код турнира: <code>T-{e['id']:05d}</code>")
         if e.get("start"):
@@ -248,7 +248,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                 if compact.get("nickname"):
                     compact["nickname"] = compact["nickname"][:30]
                 label = (esc(compact["display"].replace("@", "＠")) + " · гость") if r.get("guest") else player(compact)
-                if organizer and r["status"] == "confirmed" and not r.get("guest"):
+                if organizer and (r["status"] == "confirmed" or r["user_id"] in checked) and not r.get("guest"):
                     rating = self.s.rating_profile(r["user_id"])["rating"]
                     name = (compact.get("nickname") or compact.get("display") or "Игрок").replace("@", "＠")
                     label = f"{esc(name)} · {rating:.2f} {esc(compact.get('level') or '—')}"
@@ -539,7 +539,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             rows = [item[3] for item in sorted(matches, key=lambda item: item[:3])]
         pages = max(1, (len(rows)+9)//10)
         page = min(max(page, 0), pages-1)
-        checked = self.s.organizer_checked(eid) if eid is not None else set()
+        checked = self.s.verified_level_ids()
         buttons = [[("Найти игрока", "users_search")]] if eid is None else []
         for r in rows[page*10:(page+1)*10]:
             rid = r.get("user_id", r.get("id"))
@@ -548,10 +548,11 @@ class App(LiveRoundUI, CourtCatalogUI):
                 label = label[:27] + " · @" + r["username"][:24]
             elif search and r.get("nickname") and r.get("display") and r["display"] != r["nickname"]:
                 label = label[:27] + " · " + r["display"][:24]
-            if eid is not None:
-                rating = self.s.rating_profile(rid)["rating"]
+            if eid is not None or rid in checked:
+                rating = self.s.rating_profile(rid)
                 mark = " ☑️" if rid in checked else ""
-                label = f"{label} · {rating:.2f} {r.get('level') or '—'}{mark}"
+                label = f"{label} · {rating['rating']:.2f} {rating.get('level') or '—'}{mark}"
+            if eid is not None:
                 label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
             buttons.append([(label, f"person:{rid}" if eid is None else f"participant:{eid}:{rid}")])
         nav = []
@@ -593,11 +594,14 @@ class App(LiveRoundUI, CourtCatalogUI):
         u = self.s.user(target)
         if not u:
             raise RuleError("Игрок не найден.")
-        checked = eid is not None and target in self.s.organizer_checked(eid)
+        checked = target in self.s.verified_level_ids()
         text = player(u)
         text += f"\n🎾 Сыграно турниров: {self.s.tournaments_played(target)}"
         text += "\n" + self.rating_profile_text(target, checked=checked)
-        rows = [[("Изменить стартовую самооценку", f"changelevel:{target}")]]
+        rows = [[("Изменить уровень", f"changelevel:{target}:{eid or 0}")]]
+        if u.get("level"):
+            rows.append([("Снять подтверждение уровня" if checked else "☑️ Подтвердить уровень",
+                          f"verify_level:{target}:{u['level']}:{int(not checked)}:{eid or 0}")])
         if u["dm_error"]:
             text += "\n⚠ Личные сообщения не доставлены."
         if eid is not None:
@@ -615,8 +619,6 @@ class App(LiveRoundUI, CourtCatalogUI):
             else:
                 rows += [[("В неуверенные", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
             if en["status"] == "confirmed":
-                rows += [[("Снять отметку" if checked else "☑️ Подтвердить организатором",
-                           f"oc:{eid}:{target}:{int(not checked)}:{en['joined_at']}")]]
                 if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
                     rows += [[("Заменить игрока", f"rstart:{eid}:{target}")]]
         s = self.s.session(uid) if eid is None else None
@@ -1782,14 +1784,32 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.person(uid, int(p[2]), int(p[1]))
         elif a == "changelevel":
             target = int(p[1])
-            self.send(uid, "Стартовая самооценка. До первого результата она определяет стартовый рейтинг. После учтённых турниров отображаемый уровень определяется числовым рейтингом автоматически:", kb([[(v, f"setlevel_v2:{target}:{v}")] for i,v in enumerate(self.levels)]))
-        elif a == "setlevel":
-            raise RuleError("Список уровней обновлён. Откройте карточку игрока заново.")
-        elif a == "setlevel_v2":
-            if p[2] not in LEVEL_START_RATINGS:
-                raise RuleError("Неизвестный уровень.")
-            self.s.set_level(uid, int(p[1]), p[2])
-            self.person(uid, int(p[1]))
+            eid = int(p[2]) if len(p) > 2 else 0
+            self.send(uid, "Выберите новый уровень. Рейтинг начнёт считаться от стартового значения этого уровня. "
+                           "История уже сыгранных турниров не изменится.",
+                      kb([[(f"{v} · {LEVEL_START_RATINGS[v]:.2f}", f"setlevel_v3:{target}:{v}:{eid}")] for v in self.levels]))
+        elif a in ("setlevel", "setlevel_v2"):
+            raise RuleError("Меню смены уровня обновилось. Откройте карточку игрока заново.")
+        elif a == "setlevel_v3":
+            target, level, eid = int(p[1]), p[2], int(p[3])
+            token = secrets.token_hex(4)
+            before, changed = self.s.change_player_level(uid, target, level, token)
+            if not changed:
+                self.send(uid, f"У игрока уже уровень {esc(level)}.")
+                self.person(uid, target, eid or None)
+                return
+            self.send(uid, f"Уровень изменён: <b>{esc(before)} → {esc(level)}</b>. Сообщить игроку в личке?",
+                      kb([[("Оповестить 📢", f"level_notice:{target}:{token}:1:{eid}"),
+                           ("Не оповещать ✖️", f"level_notice:{target}:{token}:0:{eid}")]]))
+        elif a == "level_notice":
+            target, token, notify, eid = int(p[1]), p[2], p[3] == "1", int(p[4])
+            self.s.decide_level_notice(uid, target, token, notify)
+            self.send(uid, "Уведомление поставлено в очередь." if notify else "Уровень изменён без уведомления.")
+            self.person(uid, target, eid or None)
+        elif a == "verify_level":
+            target, level, verified, eid = int(p[1]), p[2], p[3] == "1", int(p[4])
+            self.s.verify_player_level(uid, target, level, verified)
+            self.person(uid, target, eid or None)
         elif a == "paid":
             self.s.paid(uid, int(p[1]), int(p[2]), p[3] == "1")
             self.person(uid, int(p[2]), int(p[1]))
@@ -1821,8 +1841,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.s.session(uid, {"kind":"tsearch"})
             self.send(uid, "Введите код турнира, например T-00042.")
         elif a == "oc":
-            self.s.organizer_check(uid, int(p[1]), int(p[2]), p[3]=="1", float(p[4]))
-            self.person(uid, int(p[2]), int(p[1]))
+            raise RuleError("Галочка теперь подтверждает уровень. Откройте карточку игрока заново.")
         elif a in ("add", "rstart"):
             self.s.session(uid, {"kind":"add","eid":int(p[1]),"outgoing":int(p[2]) if a=="rstart" else None})
             self.send(uid, "Введите код игрока P-… из его личного профиля. Перед изменением покажу подтверждение.")
