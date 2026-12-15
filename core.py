@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import contextmanager
-from scoring import changes_v1, validate_scores
+from scoring import changes_v1, changes_v2, validate_scores
 
 
 # (letter, inclusive lower threshold, registration rating). Community scale;
@@ -354,6 +354,7 @@ class Store(NotificationRules, OrganizerOps):
             old_scoring = json.loads(saved_meta[0]) if saved_meta else None
             if previous_scoring is not ... and previous_scoring != old_scoring:
                 raise RuleError("Другой администратор уже изменил счёт. Откройте результаты заново.")
+            new_scoring = old_scoring
             if scoring is not None:
                 if saved and not saved_meta:
                     raise RuleError("Сохранённые результаты пересчитываются по прежней формуле.")
@@ -363,12 +364,15 @@ class Store(NotificationRules, OrganizerOps):
                     raise RuleError(str(exc)) from None
                 if computed is not None and computed != places:
                     raise RuleError("Итоговые места не совпадают с очками.")
-                c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
-                          (score_key, json.dumps({"version": 1, **scoring})))
-            elif saved_meta:
-                existing = json.loads(saved_meta[0])
-                if existing["mode"] == "points" and places != saved:
+                version = old_scoring["version"] if old_scoring else 2
+                new_scoring = {"version": version, "mode": scoring["mode"], "rows": scoring["rows"]}
+            elif old_scoring:
+                if old_scoring["mode"] == "points" and places != saved:
                     raise RuleError("Для изменения мест заново введите итоговые очки.")
+            elif not saved and places:
+                new_scoring = {"version": 2, "mode": "places", "rows": []}
+            if new_scoring != old_scoring:
+                c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (score_key, json.dumps(new_scoring)))
             c.execute("DELETE FROM event_results WHERE event_id=?", (eid,))
             c.executemany("INSERT INTO event_results(event_id,user_id,place) VALUES(?,?,?)",
                           [(eid, uid, place) for uid,place in places.items()])
@@ -376,7 +380,7 @@ class Store(NotificationRules, OrganizerOps):
             c.execute("UPDATE entries SET status='ready',offer_until=NULL WHERE event_id=? AND status='offered'", (eid,))
             c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind IN ('offer','reminder','results_request') AND state='pending'", (eid,))
             self._rebuild_ratings(c)
-            if saved != places or (scoring is not None and old_scoring != {"version": 1, **scoring}):
+            if saved != places or new_scoring != old_scoring:
                 key = f"result_notice_revision:{eid}"
                 old_revision = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
                 revision = (json.loads(old_revision[0]) if old_revision else 0) + 1
@@ -427,9 +431,12 @@ class Store(NotificationRules, OrganizerOps):
             meta = c.execute("SELECT value FROM settings WHERE key=?", (f"event_scoring:{event['id']}",)).fetchone()
             if meta:
                 config = json.loads(meta[0])
-                if config["version"] != 1:
+                if config["version"] == 1:
+                    changes = changes_v1(before, counts, config["mode"], config["rows"])
+                elif config["version"] == 2:
+                    changes = changes_v2(before, counts, places, config["mode"], config["rows"])
+                else:
                     raise RuleError("Неизвестная версия рейтинга.")
-                changes = changes_v1(before, counts, config["mode"], config["rows"])
             else:
                 changes = self.rating_changes(before, places)
             for uid in places:

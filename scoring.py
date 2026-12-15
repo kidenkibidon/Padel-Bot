@@ -1,4 +1,4 @@
-"""Community tournament scoring. Version 1; never edit replayed formula in place."""
+"""Community tournament scoring. Versioned; never edit replayed formula in place."""
 from collections import defaultdict
 import math
 
@@ -54,3 +54,34 @@ def changes_v1(before, counts, mode, rows):
                 residuals[uid].append(residual)
     return {uid: max(-before[uid], (0.20 if counts.get(uid,0) < 3 else 0.14) *
                      sum(residuals[uid])/max(1,len(residuals[uid]))) for uid in before}
+
+def actual_v2(x, y, use_margin=True):
+    """Same evidence mapping for actual scores and comparable event totals."""
+    if x == y:
+        return .5
+    relative_margin = min(1, 4 * abs(x-y)/(x+y)) if use_margin else 0
+    return .5 + math.copysign(.25 + .25*relative_margin, x-y)
+
+def changes_v2(before, counts, places, mode, rows):
+    """One event-normalized update, independent of tournament format."""
+    residuals = defaultdict(list)
+    if mode == "rounds":
+        for a,b,c,d,x,y in rows:
+            p = expected((before[a]+before[b])/2, (before[c]+before[d])/2)
+            residual = actual_v2(x,y) - p
+            for uid, value in ((a,residual),(b,residual),(c,-residual),(d,-residual)):
+                residuals[uid].append(value)
+    elif mode in ("points", "places"):
+        values = dict(rows) if mode == "points" else {uid: -place for uid,place in places.items()}
+        for uid, x in values.items():
+            for other, y in values.items():
+                if uid != other:
+                    residuals[uid].append(actual_v2(x,y,mode == "points") - expected(before[uid], before[other]))
+    else:
+        raise ValueError("Unknown scoring mode")
+    changes = {}
+    for uid, rating in before.items():
+        cap = .25 if counts.get(uid, 0) < 3 else .15
+        mean = sum(residuals[uid]) / max(1, len(residuals[uid]))
+        changes[uid] = max(-rating, -cap, min(cap, cap*mean))
+    return changes

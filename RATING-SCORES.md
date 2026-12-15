@@ -1,7 +1,35 @@
-# Community rating, versioned evidence
+# Единый расчёт рейтинга PADEL ESCAPE
 
-- **Places only:** existing standings formula; use this for final court ranks or when no reliable score records exist.
-- **Event totals:** only when all players played the same number of games. Enter the private roster number and total, one row per player. 90, 87, 82, 82, 79 produce places 1, 2, 3, 3, 5; The comparison uses the relative gap `abs(a−b)/(a+b)` (0 for equal scores): a win signal starts at 0.75 and grows toward 1 as the relative gap reaches 25%; the loser gets its complement, a tie is 0.50. Subtract the expected outcome based on existing ratings, average over everyone, then apply the player’s experience coefficient. These are relative comparisons of totals, not head-to-head results.
-- **Actual doubles scores:** enter actual pairs and scores, one row per game/round, and record the official standings separately. Works for rotating or fixed pairs and King of Court with actual lineups; requires every rated participant to have a recorded game.
-- Version 1 averages results per player across their recorded games, based on pre-event ratings, mean pair strength and relative margin. A tie is neutral on the result side. With fewer than three previous rated events the coefficient is 0.20; after that it is 0.14. Floor zero. One rating per player per event; tournament count is unchanged. These are community rules, not an official Playtomic or Lunda implementation.
-- Old approved events continue using the original formula, including when corrected. Scoring records are separate from event templates and use the version saved at approval.
+Для всех форматов считается **одна поправка к личному рейтингу за турнир**.
+Название формата не входит в формулу. Организатор вводит самые полные данные,
+которые действительно есть:
+
+- **Счёт раундов:** фактические составы пар и счёт. Сила пары — средний
+  рейтинг её игроков. Для «Короля корта» можно вместо этого указать итоговый
+  порядок; у игроков одной пары допустимо одинаковое место.
+- **Итоговые очки:** по одному числу на игрока, только если все сыграли
+  одинаковое число игр без компенсации за пропущенные раунды. Это сравнение
+  итогов, а не утверждение, что соперники играли друг против друга.
+- **Итоговые места:** когда надёжного счёта нет, используем порядок без
+  вымышленной разницы очков. Одинаковые места считаются ничьей.
+
+## Формула версии 2
+
+1. Ожидание для игрока или пары с рейтингом R против рейтинга Q:
+   E = 1 / (1 + 10^(Q − R)). Все рейтинги берутся до турнира.
+2. При равном результате фактический показатель S = 0,50. При победе
+   показатель начинается с 0,75. Если есть сопоставимый счёт, к 0,75
+   добавляется до 0,25 пропорционально разнице: 0,25 × min(1, 4 × |a−b|/(a+b)).
+   Для проигравшей стороны S = 1 − S победителя.
+3. Для каждого игрока усредняем S − E по его сравнениям. Умножаем на
+   коэффициент и ограничиваем изменение за весь турнир: **до ±0,25**,
+   если до турнира было меньше трёх учтённых результатов, иначе **до ±0,15**.
+   Нижняя граница рейтинга — 0. За участие отдельно ничего не начисляется.
+
+Это правила PADEL ESCAPE, а не опубликованная формула Playtomic или Lunda.
+Ориентиры: [Playtomic о силе игроков и надёжности рейтинга](https://playerhelp.playtomic.com/hc/en-gb/articles/43310980754193-How-the-Playtomic-level-system-works),
+[Lunda о результатах и подтверждении уровня](https://lundapadel.app/rating/).
+Предыдущие уже учтённые турниры сохраняют свою версию формулы и не меняются
+при запуске новой версии. Если админ явно исправит старый результат, более
+поздние ожидания пересчитаются в хронологическом порядке, каждый турнир по
+своей версии формулы.
