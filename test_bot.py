@@ -1739,7 +1739,7 @@ class DomainTests(unittest.TestCase):
         self.assertIn("История появится", self.api.calls[-1][1]["text"])
 
 
-    def test_admin_refs_and_private_check_via_telegram(self):
+    def test_admin_refs_stay_private_but_level_verification_is_public(self):
         self.s.join(self.eid, 1, "go")
         token = self.s.player_ref(1)
         self.assertNotEqual(token, str(1))
@@ -1760,11 +1760,56 @@ class DomainTests(unittest.TestCase):
         self.repeat_click(f"participants:{self.eid}:0")
         self.assertTrue(any("3.50 C ☑️" in label and not label.startswith("☑️")
                             for label in self.repeat_buttons()))
-        self.assertNotIn("☑️", self.app.card_text(self.s.event(self.eid)))
+        self.assertIn("3.50 C ☑️", self.app.card_text(self.s.event(self.eid)))
+        self.assertIn("3.50 C ☑️", self.app.roster_text(self.eid)[0])
         self.s.join(self.eid, 1, "no")
         self.assertEqual(self.s.verified_level_ids(), {1})
         self.app.person(999,1)
         self.assertIn("Снять подтверждение уровня", self.repeat_buttons())
+
+    def test_public_tag_pilot_is_explicit_and_clears_only_its_own_tag(self):
+        self.s.join(self.eid,1,"go")
+        self.app.refresh()
+        self.assertFalse(self.s.event(self.eid)["dirty"])
+        self.s.verify_player_level(999,1,"C",True)
+        self.assertTrue(self.s.event(self.eid)["dirty"])
+        self.assertIn("3.50 C ☑️", self.app.card_text(self.s.event(self.eid)))
+        self.api.calls.clear()
+        original = self.api.call
+        state = {"existing":"","right":True}
+        def api(method,**params):
+            if method == "getChatMember":
+                if params["user_id"] == 700:
+                    return {"status":"administrator","can_manage_tags":state["right"]}
+                return {"status":"member","tag":state["existing"]}
+            if method == "setChatMemberTag":
+                self.api.calls.append((method,params))
+                state["existing"] = params["tag"]
+                return True
+            return original(method,**params)
+        self.api.call = api
+        self.repeat_click("person:1")
+        self.repeat_click(self.repeat_buttons()["Тег уровня в чате · тест"])
+        self.assertFalse(any(m=="setChatMemberTag" for m,p in self.api.calls))
+        apply = self.repeat_buttons()["Поставить тестовый тег"]
+        self.repeat_click(apply,uid=2)
+        self.assertFalse(any(m=="setChatMemberTag" for m,p in self.api.calls))
+        state["right"] = False
+        self.repeat_click(apply)
+        self.assertFalse(any(m=="setChatMemberTag" for m,p in self.api.calls))
+        state["right"],state["existing"] = True,"Личный тег"
+        self.repeat_click(apply)
+        self.assertEqual(state["existing"],"Личный тег")
+        state["existing"] = ""
+        self.repeat_click(apply)
+        self.assertEqual(state["existing"],"C подтверждён")
+        self.assertTrue(self.s.roster_level_tag(-123,1))
+        self.s.change_player_level(999,1,"B","switch")
+        self.app.clean_stale_level_tags()
+        self.assertEqual(state["existing"],"")
+        self.assertIsNone(self.s.roster_level_tag(-123,1))
+        self.assertNotIn("☑️",self.app.card_text(self.s.event(self.eid)))
+        self.assertFalse(any(m=="sendMessage" and p.get("chat_id")==-123 for m,p in self.api.calls))
 
     def test_admin_level_change_can_be_quiet_or_send_one_private_notice(self):
         self.s.verify_player_level(999, 1, "C", True)
