@@ -5,6 +5,7 @@ import time
 import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 from contextlib import contextmanager, nullcontext
 from scoring import changes_v1, changes_v2, validate_scores
 
@@ -46,6 +47,23 @@ from organizer_ops import OrganizerOps
 
 
 from live_rounds import LiveRounds
+
+
+def validate_payment_url(value):
+    if value in (None, ""):
+        return ""
+    try:
+        if not isinstance(value, str) or len(value) > 2048 or any(
+                ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in '<>"\\' for ch in value):
+            raise ValueError
+        parts = urlsplit(value)
+        if (parts.scheme != "https" or not parts.hostname or "." not in parts.hostname
+                or parts.username is not None or parts.password is not None
+                or "%" in parts.hostname or parts.port not in (None, 443)):
+            raise ValueError
+    except ValueError:
+        raise RuleError("Нужна полная HTTPS-ссылка на страницу оплаты, без пробелов и логина в адресе.") from None
+    return value
 
 
 class Store(NotificationRules, OrganizerOps, LiveRounds):
@@ -109,7 +127,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             CREATE TABLE IF NOT EXISTS court_templates(
               id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
               name_key TEXT NOT NULL UNIQUE, photo TEXT NOT NULL, location TEXT NOT NULL,
-              revision INTEGER NOT NULL DEFAULT 1);
+              revision INTEGER NOT NULL DEFAULT 1, payment_url TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS sessions(user_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS outbox(
@@ -124,6 +142,9 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             """)
         with self.db() as c:
             columns = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+            court_columns = {r[1] for r in c.execute("PRAGMA table_info(court_templates)")}
+            if "payment_url" not in court_columns:
+                c.execute("ALTER TABLE court_templates ADD COLUMN payment_url TEXT NOT NULL DEFAULT ''")
             if "nickname" not in columns:
                 c.execute("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
             if "rating_seed" not in columns:
@@ -408,16 +429,17 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         photo, location = data.get("photo"), data.get("location")
         if not 1 <= len(name) <= 120 or not photo or not location or not location.startswith("https://"):
             raise RuleError("Для заготовки нужны название, фото и локация.")
-        values = (name, name.casefold(), photo, location)
+        payment_url = validate_payment_url(data.get("payment_url"))
+        values = (name, name.casefold(), photo, location, payment_url)
         with self.db() as c:
             duplicate = c.execute("SELECT id FROM court_templates WHERE name_key=?", (values[1],)).fetchone()
             if duplicate and duplicate["id"] != cid:
                 raise RuleError("Корт с таким названием уже есть. Откройте его из списка и отредактируйте.")
             if cid is None:
-                cid = c.execute("INSERT INTO court_templates(name,name_key,photo,location) VALUES(?,?,?,?)",
+                cid = c.execute("INSERT INTO court_templates(name,name_key,photo,location,payment_url) VALUES(?,?,?,?,?)",
                                 values).lastrowid
             else:
-                result = c.execute("""UPDATE court_templates SET name=?,name_key=?,photo=?,location=?,revision=revision+1
+                result = c.execute("""UPDATE court_templates SET name=?,name_key=?,photo=?,location=?,payment_url=?,revision=revision+1
                                       WHERE id=? AND revision=?""", (*values, cid, revision))
                 if result.rowcount != 1:
                     raise RuleError("Заготовку уже изменили. Откройте её заново.")
@@ -425,6 +447,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             return cid
 
     def save_event(self, actor, data, eid=None):
+        validate_payment_url(data.get("payment_url"))
         with self.db() as c:
             if eid is None:
                 eid = c.execute("INSERT INTO events(data) VALUES(?)", (json.dumps(data),)).lastrowid
@@ -471,6 +494,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         for key, label in labels.items():
             if old.get(key) != new.get(key):
                 lines.append(f"{label}: {display(key, old.get(key))} → {display(key, new.get(key))}")
+        if (old.get("payment_url") or "") != (new.get("payment_url") or ""):
+            lines.append("Ссылка на оплату изменилась. Используйте только кнопку в актуальной карточке.")
         lines.append("Актуальная карточка — в разделе «Турниры».")
         return "\n".join(lines)
 
