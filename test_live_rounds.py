@@ -2,7 +2,7 @@
 import unittest
 import test_bot
 from core import RuleError, Store
-from scoring import changes_v2
+from scoring import changes_v2, changes_v3
 
 
 class LiveRoundsTests(unittest.TestCase):
@@ -46,7 +46,9 @@ class LiveRoundsTests(unittest.TestCase):
         self.assertEqual(s.tournaments_played(3),1)
         before = {uid:s.user(uid)["rating_seed"] for uid in (1,2,3)}
         before[guest] = 6.0
-        expected = changes_v2(before,{},s.results(e),"rounds",[[1,guest,2,3,11,8]]*5)
+        self.assertLess(changes_v2(before,{},s.results(e),"rounds",[[1,guest,2,3,11,8]]*5)[1],0)
+        expected = changes_v3(before,{},s.results(e),"rounds",[[1,guest,2,3,11,8]]*5)
+        self.assertEqual(expected[1], .020)
         self.assertAlmostEqual(s.rating_profile(1)["last_delta"],expected[1])
         self.assertEqual({n["user_id"] for n in s.due_notifications() if n["kind"]=="personal_result"},{1,2,3})
         self.assertEqual(len(s.leaderboard()),3)

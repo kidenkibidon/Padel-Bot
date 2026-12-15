@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from scoring import validate_scores
 from round_admin import LiveRoundUI
 from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
-from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, validate_payment_url
+from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, validate_payment_url, format_rating_delta
 
 LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
@@ -774,7 +774,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             lines.append("История появится после того, как администратор подтвердит ваши итоговые места в турнире.")
         for row in history["rows"]:
             date = datetime.fromtimestamp(row["start"], TZ).strftime("%d.%m.%Y") if row["start"] else "Без даты"
-            delta = f"{row['delta']:+.2f}" if abs(row["delta"]) >= 0.005 else "0.00"
+            delta = format_rating_delta(row["delta"])
             label = esc(row["format"][:40])
             court = " · " + esc(row["court"][:40]) if row["court"] else ""
             lines.append(f"\n<b>{date} · {label}</b>{court}\n"
@@ -805,7 +805,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         if rating["rank"] is not None:
             text += f"\n📊 Место в группе: {rating['rank']}"
             delta = rating["last_delta"]
-            text += f"\nПоследний турнир: {delta:+.2f}" if abs(delta) >= 0.005 else "\nПоследний турнир: 0.00"
+            text += f"\nПоследний турнир: {format_rating_delta(delta)}"
         text += f"\n🏆 Побед: {rating['wins']} · Турниров в рейтинге: {rating['rated_events']}"
         if rating["seed_pending"]:
             text += "\n⚠ Уровень C− больше не используется. Обратитесь к администратору для уточнения уровня и стартового рейтинга."
@@ -851,7 +851,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                   f"Старт по уровню: {seeds}.\n"
                   "Срока действия и сезонного обнуления нет.\n"
                   "По местам или итоговым очкам бот сравнивает вас со всем составом по рейтингу до игры. В режиме очков учитывается относительная разница итогов, а в режиме раундов — состав сыгравших пар и счёт.\n"
-                  "Победа над сильными даёт больше, чем победа над равными. Низкое место фаворита списывает больше.\n"
+                  "Сила соперников по-прежнему влияет на прибавку. Первое место в новом рейтинговом турнире даёт не меньше +0.02, в том числе при общем первом месте.\n"
                   "Для новых результатов во всех форматах: максимум ±0.25 за каждый из первых 3 рейтинговых турниров и ±0.15 далее. Рейтинг не опускается ниже нуля; бонуса за участие нет.\n"
                   "Ничья даёт сигнал 0.50; по местам победа/поражение дают 0.75/0.25. Если есть счёт, тот же сигнал уточняется по относительной разнице. Старые турниры сохраняют прежнюю формулу.\n"
                   "При исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\n"
@@ -874,7 +874,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             if uid in changes:
                 history = changes[uid]
                 delta = history["delta"]
-                line += f" · {history['after_rating']:.2f} ({delta:+.2f})" if abs(delta) >= 0.005 else f" · {history['after_rating']:.2f} (0.00)"
+                line += f" · {history['after_rating']:.2f} ({format_rating_delta(delta)})"
             rows.append(line)
         return "\n".join(rows)
 
