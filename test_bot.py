@@ -545,7 +545,7 @@ class DomainTests(unittest.TestCase):
 
     def test_all_steps_skip_to_incomplete_draft_and_publish_guard(self):
         self.app.admin_callback(999, ["new"])
-        for _ in FIELDS:
+        for _ in FIELDS[:-1]:
             self.wiz("skip")
         self.assertIsNone(self.s.session(999))
         event = self.s.events()[0]  # Undated draft sorts first.
@@ -617,7 +617,7 @@ class DomainTests(unittest.TestCase):
         self.repeat_click(self.repeat_buttons()["Подтвердить результаты"])
         places = self.s.results(self.eid)
         self.assertEqual((places[3], places[4], places[5]), (3,3,5))
-        self.assertEqual(self.s.get_setting(f"event_scoring:{self.eid}")["version"], 3)
+        self.assertEqual(self.s.get_setting(f"event_scoring:{self.eid}")["version"], 4)
         self.assertEqual(self.s.rating_profile(4)["rated_events"], 1)
 
     def test_aggregate_scoring_uses_both_relative_margin_and_prior_skill(self):
@@ -1314,7 +1314,7 @@ class DomainTests(unittest.TestCase):
             for uid in (1,2,3,4):
                 s.join(eid, uid, "go")
             s.save_results(999, eid, {1:1,2:1,3:3,4:3}, [1,2,3,4], {})
-            self.assertEqual(s.get_setting(f"event_scoring:{eid}"), {"version":3, "mode":"places", "rows":[]})
+            self.assertEqual(s.get_setting(f"event_scoring:{eid}"), {"version":4, "mode":"places", "rows":[]})
             output.append(s.event_rating_changes(eid))
         self.assertTrue(all(result == output[0] for result in output))
 
@@ -1350,6 +1350,69 @@ class DomainTests(unittest.TestCase):
         self.assertAlmostEqual(self.s.event_rating_changes(new)[1]["delta"],.020)
         self.assertIn("(+0.020)", self.s.personal_result_message(new,1))
         self.assertEqual(self.s.event_rating_changes(self.eid),historical)
+
+    def test_v4_narrow_sweep_stays_positive_even_without_first_place(self):
+        from scoring import changes_v3, changes_v4
+        before={1:5.,2:5.,3:3.,4:3.}
+        places={1:4,2:1,3:2,4:3}
+        rows=[[1,2,3,4,11,10]]*5
+        old=changes_v3(before,{1:5},places,"rounds",rows)
+        self.assertLess(old[1],0)
+        new=changes_v4(before,{1:5},places,"rounds",rows)
+        self.assertGreater(new[1],0)
+        self.assertEqual(new[2],.020)
+        self.assertLess(new[3],0)
+        self.assertGreater(changes_v4(before,{1:5},places,"rounds",[[1,2,3,4,21,0]])[1],new[1])
+        mixed=changes_v4(before,{1:5},places,"rounds",[[1,2,3,4,11,10],[1,2,3,4,10,11]])
+        self.assertLess(mixed[1],0)
+        self.assertTrue(all(abs(x)<=.25 for x in new.values()))
+
+    def test_training_wizard_coach_and_small_group_stay_unrated(self):
+        self.repeat_click("new_training")
+        session=self.s.session(999)
+        self.assertEqual(session["data"]["format"],"Тренировка")
+        self.assertEqual(self.app.parse_field("capacity",{"text":"2"},session["data"]),2)
+        with self.assertRaises(RuleError):
+            self.app.parse_field("capacity",{"text":"2"},self.data)
+        eid=session["eid"]
+        self.app.wizard_prompt(999,{"kind":"wizard","index":len(FIELDS)-1,"eid":eid,
+            "data":dict(self.data,format="Тренировка",capacity=2,levels=[])})
+        self.repeat_text("Ольга")
+        self.assertEqual(self.s.event(eid)["coach"],"Ольга")
+        self.assertIn("Тренер: Ольга",self.app.card_text(self.s.event(eid)))
+        self.assertIn("Без рейтинга",self.app.card_text(self.s.event(eid)))
+        self.s.publish(999,eid)
+        for uid in (1,2):
+            self.s.join(eid,uid,"go")
+        with self.assertRaisesRegex(RuleError,"рейтинговый режим"):
+            self.s.save_event(999,dict(self.data,capacity=4),eid)
+        with self.assertRaisesRegex(RuleError,"нет рейтинговых"):
+            self.s.save_results(999,eid,{1:1,2:2},[1,2],{})
+        self.repeat_click(f"finish_training:{eid}")
+        self.repeat_click(self.repeat_buttons()["Завершить без рейтинга"])
+        self.assertEqual(self.s.event(eid)["status"],"completed")
+        self.assertEqual(self.s.results(eid),{})
+        self.assertEqual(self.s.rating_profile(1)["rated_events"],0)
+
+    def test_guest_at_training_needs_only_name_and_reserves_place(self):
+        eid=self.s.save_event(999,dict(self.data,format="Тренировка",capacity=1))
+        self.s.publish(999,eid)
+        self.repeat_click(f"signup_guest:{eid}")
+        self.repeat_text("Саша")
+        self.assertEqual([g["name"] for g in self.s.signup_guests(eid)],["Саша"])
+        self.assertIsNone(self.s.session(999))
+        self.assertIn("Идут: 1/1",self.app.card_text(self.s.event(eid)))
+
+    def test_training_without_coach_auto_finishes_without_results_request(self):
+        eid=self.s.save_event(999,dict(self.data,format="Тренировка",capacity=1,levels=[]))
+        self.s.publish(999,eid)
+        self.s.join(eid,1,"go")
+        self.now=self.data["start"]+self.data["duration"]*60+1
+        self.s.tick()
+        self.assertEqual(self.s.event(eid)["status"],"completed")
+        self.assertIn("Без тренера",self.app.card_text(self.s.event(eid)))
+        self.assertFalse(any(n["kind"]=="results_request" and n["event_id"]==eid
+                             for n in self.s.due_notifications()))
 
     def test_universal_rating_shared_margin_and_experience_caps(self):
         from scoring import actual_v2, changes_v2

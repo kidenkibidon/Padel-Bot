@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from scoring import validate_scores
 from round_admin import LiveRoundUI
 from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
-from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, validate_payment_url, format_rating_delta
+from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, validate_payment_url, format_rating_delta, is_training
 
 LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
@@ -50,6 +50,7 @@ FIELDS = [
     ("levels", "Допустимые уровни через запятую или «-» для всех:"),
     ("close_at", "Окончание записи: ДД.ММ.ГГГГ ЧЧ:ММ. «-» — до начала игры."),
     ("payment_url", "Пришлите HTTPS-ссылку на оплату или выберите «Без ссылки»."),
+    ("coach", "Введите имя тренера или выберите «Без тренера»."),
 ]
 
 
@@ -338,7 +339,12 @@ class App(LiveRoundUI, CourtCatalogUI):
             participation.append(f"💰 <b>{money(e['price'])} {esc(e.get('currency') or '')}</b> с человека")
         if e.get("included"):
             participation.append("✅ Включено: " + esc(e["included"]))
-        if e.get("capacity"):
+        if is_training(e):
+            details.append("<b>Без рейтинга</b>")
+            details.append("Тренер: " + esc(e["coach"][:48]) if e.get("coach") else "Без тренера")
+            if e.get("capacity"):
+                signups.append(f"👥 Мест: {e['capacity']}")
+        elif e.get("capacity"):
             courts = e["capacity"] // 4
             court_label = "корт" if courts == 1 else "корта" if 2 <= courts <= 4 else "кортов"
             signups.append(f"👥 {e['capacity']} игроков · {courts} {court_label}")
@@ -552,6 +558,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         self.admin(uid)
         self.send(uid, "<b>Административная панель</b>", kb([
             [("Корты", "courts"), ("Турниры", "admin_events")],
+            [("Тренировка", "new_training")],
             [("Найти турнир по коду", "tsearch"), ("Найти игрока по коду", "psearch")],
             [("Черновики", "drafts"), ("Корзина", "trash")],
             [("Завершённые / результаты", "completed_events")],
@@ -573,6 +580,11 @@ class App(LiveRoundUI, CourtCatalogUI):
                     if e["status"] == "draft" else
                     [[("Восстановить", f"restore_draft:{eid}"), ("Удалить навсегда", f"delete_draft:{eid}")]])
             self.send(uid, self.card_text(e, organizer=True), kb(rows))
+            return
+        if e["status"] == "completed" and is_training(e):
+            self.send(uid,self.card_text(e,organizer=True) + "\n\nТренировка завершена. Рейтинг не начислялся.",
+                      kb([[("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить тренировку", f"repeat:{eid}")],
+                          [("Завершённые", "completed_events")]]))
             return
         if e["status"] == "completed":
             places = self.s.results(eid)
@@ -602,7 +614,8 @@ class App(LiveRoundUI, CourtCatalogUI):
                       [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
                       [("Опубликовать", f"publish:{eid}"), ("Закрыть запись", f"close:{eid}")],
                       *([[("Раунды и счёт", f"lr_hub:{eid}")]] if self.live_format(e) and e["status"] in ("published", "closed") else []),
-                      [("Завершить", f"complete:{eid}"), ("Отменить турнир", f"cancel_event:{eid}")],
+                      [(("Завершить тренировку", f"finish_training:{eid}") if is_training(e) else
+                         ("Завершить", f"complete:{eid}")), ("Отменить", f"cancel_event:{eid}")],
                       [("Рассылка игрокам", f"broadcast_event:{eid}"), ("Закрепить", f"pin:{eid}")],
                       [("Добавить игрока", f"add:{eid}")],
                       *([[("Добавить гостя без регистрации", f"signup_guest:{eid}"), ("Гости", f"signup_guests:{eid}")]]
@@ -851,9 +864,10 @@ class App(LiveRoundUI, CourtCatalogUI):
                   f"Старт по уровню: {seeds}.\n"
                   "Срока действия и сезонного обнуления нет.\n"
                   "По местам или итоговым очкам бот сравнивает вас со всем составом по рейтингу до игры. В режиме очков учитывается относительная разница итогов, а в режиме раундов — состав сыгравших пар и счёт.\n"
+                  "В новых турнирах со счётом по раундам, победа в раунде даёт положительный вклад, поражение — отрицательный. Разница в счёте меняет величину, а не знак. "
                   "Сила соперников по-прежнему влияет на прибавку. Первое место в новом рейтинговом турнире даёт не меньше +0.020, в том числе при общем первом месте.\n"
                   "Для новых результатов во всех форматах: максимум ±0.25 за каждый из первых 3 рейтинговых турниров и ±0.15 далее. Рейтинг не опускается ниже нуля; бонуса за участие нет.\n"
-                  "Ничья даёт сигнал 0.50; по местам победа/поражение дают 0.75/0.25. Если есть счёт, тот же сигнал уточняется по относительной разнице. Старые турниры сохраняют прежнюю формулу.\n"
+                  "Ничья даёт сигнал 0.50. При вводе только мест или сумм очков обработка не менялась. Старые турниры сохраняют прежнюю формулу.\n"
                   "При исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\n"
                   f"После учтённых турниров буквенный уровень определяется текущим рейтингом: {thresholds}.\n"
                   "В промежутках до следующего порога сохраняется нижняя категория. Это внутренняя шкала сообщества.")
@@ -881,6 +895,8 @@ class App(LiveRoundUI, CourtCatalogUI):
     def start_results(self, uid, eid):
         self.admin(uid)
         e = self.s.event(eid)
+        if is_training(e):
+            raise RuleError("Тренировка не влияет на рейтинг. Используйте «Завершить тренировку».")
         if e["status"] not in ("published", "closed", "completed"):
             raise RuleError("Этот турнир нельзя завершить или изменить его результаты.")
         self.pause_wizard(uid)
@@ -996,16 +1012,22 @@ class App(LiveRoundUI, CourtCatalogUI):
         import secrets
         self.upgrade_wizard(session)
         index = session["index"]
+        coach_step = len(FIELDS)-1
+        if index == coach_step and not is_training(session["data"]):
+            index += 1
+            session["index"] = index
         if index >= len(FIELDS):
             try:
                 self.save_wizard(uid, session)
             except RuleError as exc:
-                session["index"] = len(FIELDS) - 1
+                session["index"] = coach_step if is_training(session["data"]) else coach_step-1
                 self.send(uid, esc(str(exc)))
                 self.wizard_prompt(uid, session)
             return
         key, prompt = FIELDS[index]
         prompt = prompt.replace(" Для черновика можно отправить «-».", "")
+        if key == "capacity" and is_training(session["data"]):
+            prompt = "Сколько участников может записаться на тренировку? От 1 до 24."
         if key == "price" and session["data"].get("currency", AED) != AED:
             prompt = f"Стоимость с человека в {esc(session['data']['currency'])} (валюта существующего турнира):"
         if key == "levels":
@@ -1029,10 +1051,13 @@ class App(LiveRoundUI, CourtCatalogUI):
                        "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
                        "price": [100, 150, 200]}.get(key, [])
             rows = [[(str(value), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
+        if key == "capacity" and is_training(session["data"]):
+            rows = [[(str(v),f"wiz:{token}:value:{i}") for i,v in enumerate((1,2,3,4,6,8,12))]]
         if key in ("levels", "included") or key in session["data"]:
             label = "Оставить ссылку" if key == "payment_url" else "Готово"
             rows.append([(label, f"wiz:{token}:done")])
-        rows.append([("Без ссылки" if key == "payment_url" else "Пропустить", f"wiz:{token}:skip"),
+        skip_label = {"payment_url":"Без ссылки","coach":"Без тренера"}.get(key,"Пропустить")
+        rows.append([(skip_label, f"wiz:{token}:skip"),
                      ("Назад", f"wiz:{token}:back")])
         rows.append([("Сохранить и выйти", f"wiz:{token}:cancel")])
         if session["data"].get(key) is not None and key != "photo":
@@ -1042,7 +1067,8 @@ class App(LiveRoundUI, CourtCatalogUI):
             prompt += "\nСохранено: " + (f'<a href="{esc(value)}">проверить ссылку</a>'
                                            if key == "payment_url" else esc(value))
         self.persist_wizard(uid, session)
-        text = f"Шаг {index+1}/{len(FIELDS)}\n{prompt}\nМожно ввести свой вариант сообщением."
+        count = len(FIELDS) if is_training(session["data"]) else len(FIELDS)-1
+        text = f"Шаг {index+1}/{count}\n{prompt}\nМожно ввести свой вариант сообщением."
         mid = session.get("prompt_mid")
         if mid:
             try:
@@ -1093,6 +1119,8 @@ class App(LiveRoundUI, CourtCatalogUI):
                 options = {"format": FORMATS,
                            "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
                            "price": [100, 150, 200]}[key]
+                if key == "capacity" and is_training(session["data"]):
+                    options=(1,2,3,4,6,8,12)
                 session["data"][key] = self.parse_field(key, {"text": str(options[int(parts[3])])}, session["data"])
             elif action == "done":
                 if key == "levels":
@@ -1255,8 +1283,12 @@ class App(LiveRoundUI, CourtCatalogUI):
                 value = int(text)
             except ValueError:
                 raise RuleError("Введите целое число.") from None
-            if key == "capacity" and value not in (4, 8, 12, 16, 20, 24):
-                raise RuleError("Вместимость: 4, 8, 12, 16, 20 или 24.")
+            if key == "capacity":
+                if is_training(data):
+                    if not 1 <= value <= 24:
+                        raise RuleError("Вместимость тренировки: от 1 до 24.")
+                elif value not in (4, 8, 12, 16, 20, 24):
+                    raise RuleError("Вместимость: 4, 8, 12, 16, 20 или 24.")
             if key == "duration" and not 15 <= value <= 1440:
                 raise RuleError("Продолжительность: 15–1440 минут.")
             return value
@@ -1268,6 +1300,12 @@ class App(LiveRoundUI, CourtCatalogUI):
                 return int(value * 100)
             except (InvalidOperation, ValueError):
                 raise RuleError("Введите сумму от 0 до 1000000, максимум два знака после точки.") from None
+        if key == "coach":
+            if text=="-":
+                return ""
+            if not 1 <= len(text) <= 80:
+                raise RuleError("Введите имя тренера (до 80 символов) или «-».")
+            return " ".join(text.split())
         if key == "payment_url":
             return "" if text == "-" else validate_payment_url(text)
         if key == "location" and "location" in message:
@@ -1465,13 +1503,16 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.users_page(uid, 0, search={**session, "query":text, "token":secrets.token_hex(4)})
         elif kind == "signup_guest":
             eid = session["eid"]
-            name, sep, rating = text.rpartition("|")
-            try:
-                if not sep:
-                    raise ValueError
-                number = float(rating.strip().replace(",", "."))
-            except ValueError:
-                raise RuleError("Введите имя и рейтинг через |. Например: Анна | 3.50.") from None
+            if is_training(self.s.event(eid)):
+                name, number = text, 0
+            else:
+                name, sep, rating = text.rpartition("|")
+                try:
+                    if not sep:
+                        raise ValueError
+                    number = float(rating.strip().replace(",", "."))
+                except ValueError:
+                    raise RuleError("Введите имя и рейтинг через |. Например: Анна | 3.50.") from None
             self.s.signup_guest(uid, eid, name, number)
             self.s.session(uid, clear=True)
             self.send(uid, "Гость добавлен и занимает одно место в турнире.")
@@ -1802,17 +1843,20 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.admin_menu(uid)
         elif a in ("admin_events", "drafts", "trash", "copy_events", "completed_events"):
             self.event_list(uid, a)
-        elif a == "new":
+        elif a in ("new", "new_training"):
             self.pause_wizard(uid)
-            self.wizard_prompt(uid, {"kind": "wizard", "index": 0, "data": {}})
+            data={"format":"Тренировка"} if a == "new_training" else {}
+            self.wizard_prompt(uid, {"kind": "wizard", "index": 0, "data": data})
         elif a == "ae":
             self.admin_event(uid, int(p[1]))
         elif a == "signup_guest":
             eid = int(p[1])
             self.pause_wizard(uid)
             self.s.session(uid, {"kind":"signup_guest", "eid":eid})
-            self.send(uid, "Введите имя и рейтинг гостя: <code>Анна | 3.50</code> (рейтинг от 0 до 7). "
-                           "Гость занимает место, но не получает личный профиль или сообщения. /cancel — отмена.")
+            prompt = ("Введите только имя гостя. Для тренировки рейтинг не нужен. "
+                      if is_training(self.s.event(eid)) else
+                      "Введите имя и рейтинг гостя: <code>Анна | 3.50</code> (рейтинг от 0 до 7). ")
+            self.send(uid, prompt + "Гость занимает место, но не получает личный профиль или сообщения. /cancel — отмена.")
         elif a == "signup_guests":
             eid = int(p[1])
             guests = self.s.signup_guests(eid)
@@ -1849,6 +1893,19 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.ensure_group_admin()
             self.s.publish(uid, eid)
             self.send(uid, "Турнир опубликован. Карточка отправляется в группу.")
+        elif a == "finish_training":
+            eid=int(p[1])
+            if not is_training(self.s.event(eid)):
+                raise RuleError("Это не тренировка.")
+            self.send(uid,"Завершить тренировку? Рейтинг игроков не изменится.",
+                      kb([[("Завершить без рейтинга",f"finish_training_yes:{eid}"),
+                           ("Назад",f"ae:{eid}")]]))
+        elif a == "finish_training_yes":
+            eid=int(p[1])
+            if not is_training(self.s.event(eid)):
+                raise RuleError("Это не тренировка.")
+            self.s.change_status(uid,eid,"completed")
+            self.admin_event(uid,eid)
         elif a == "complete":
             self.start_results(uid, int(p[1]))
         elif a == "results_scores":

@@ -7,9 +7,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from contextlib import contextmanager, nullcontext
-from scoring import changes_v1, changes_v2, changes_v3, validate_scores
+from scoring import changes_v1, changes_v2, changes_v3, changes_v4, validate_scores
 
 AED = "AED"
+
+
+def is_training(data):
+    return (data.get("format") or "").strip().casefold() in ("тренировка", "training")
+
 
 
 # (letter, inclusive lower threshold, registration rating). Community scale;
@@ -401,7 +406,13 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         for k in ("court", "format", "included"):
             if data.get(k) and (not isinstance(data[k], str) or len(data[k]) > (250 if k == "included" else 120)):
                 raise RuleError("Некорректное поле: " + k)
-        if data["capacity"] not in (4, 8, 12, 16, 20, 24):
+        if is_training(data):
+            if type(data["capacity"]) is not int or not 1 <= data["capacity"] <= 24:
+                raise RuleError("Вместимость тренировки: от 1 до 24.")
+            coach = data.get("coach") or ""
+            if not isinstance(coach,str) or len(coach)>80:
+                raise RuleError("Имя тренера: до 80 символов.")
+        elif data["capacity"] not in (4, 8, 12, 16, 20, 24):
             raise RuleError("Вместимость: 4, 8, 12, 16, 20 или 24.")
         if not 15 <= data["duration"] <= 1440:
             raise RuleError("Продолжительность: от 15 до 1440 минут.")
@@ -461,6 +472,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                     raise RuleError("Завершённый или отменённый турнир не редактируется. Создайте копию.")
                 occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
                 if old["status"] != "draft":
+                    if is_training(old) != is_training(data):
+                        raise RuleError("Нельзя менять рейтинговый режим после публикации. Создайте новое событие.")
                     self.validate(data)
                 if (data.get("capacity") or 0) < occupied + self._guest_count(c, eid):
                     raise RuleError("Новый лимит меньше числа занятых и зарезервированных мест.")
@@ -540,6 +553,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         """Save the full standings and completion atomically; reject concurrent edits."""
         with (self.db() if _db is None else nullcontext(_db)) as c:
             e = self._event(c, eid)
+            if is_training(e):
+                raise RuleError("У тренировки нет рейтинговых результатов.")
             if e["status"] not in ("published", "closed", "completed"):
                 raise RuleError("Результаты доступны только для проведённого турнира.")
             if _live is None and c.execute("SELECT 1 FROM live_tournament_rounds WHERE event_id=? LIMIT 1", (eid,)).fetchone():
@@ -559,7 +574,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 raise RuleError("Другой администратор уже изменил счёт. Откройте результаты заново.")
             new_scoring = old_scoring
             if _live is not None:
-                new_scoring = {"version": old_scoring["version"] if old_scoring else 3, **_live}
+                new_scoring = {"version": old_scoring["version"] if old_scoring else 4, **_live}
             elif old_scoring and "guests" in old_scoring:
                 raise RuleError("Этот турнир ведётся раундами. Правьте итоги через раунды.")
             elif scoring is not None:
@@ -571,13 +586,13 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                     raise RuleError(str(exc)) from None
                 if computed is not None and computed != places:
                     raise RuleError("Итоговые места не совпадают с очками.")
-                version = old_scoring["version"] if old_scoring else 3
+                version = old_scoring["version"] if old_scoring else 4
                 new_scoring = {"version": version, "mode": scoring["mode"], "rows": scoring["rows"]}
             elif old_scoring:
                 if old_scoring["mode"] == "points" and places != saved:
                     raise RuleError("Для изменения мест заново введите итоговые очки.")
             elif not saved and places:
-                new_scoring = {"version": 3, "mode": "places", "rows": []}
+                new_scoring = {"version": 4, "mode": "places", "rows": []}
             if new_scoring != old_scoring:
                 c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (score_key, json.dumps(new_scoring)))
             c.execute("DELETE FROM event_results WHERE event_id=?", (eid,))
@@ -645,8 +660,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 config = json.loads(meta[0])
                 if config["version"] == 1:
                     changes = changes_v1(before, counts, config["mode"], config["rows"])
-                elif config["version"] in (2, 3):
-                    scorer = changes_v3 if config["version"] == 3 else changes_v2
+                elif config["version"] in (2, 3, 4):
+                    scorer = {2:changes_v2,3:changes_v3,4:changes_v4}[config["version"]]
                     changes = scorer({**before, **config.get("guests", {})}, counts, places, config["mode"], config["rows"])
                 else:
                     raise RuleError("Неизвестная версия рейтинга.")
@@ -747,6 +762,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 f"Рейтинг за турнир: {row['before_rating']:.3f} → {row['after_rating']:.3f} ({delta}) · {row['level']}")
 
     def request_results(self, c, eid):
+        if is_training(self._event(c,eid)):
+            return
         admins = c.execute("SELECT value FROM settings WHERE key='result_admins'").fetchone()
         for uid in json.loads(admins[0]) if admins else []:
             self.enqueue(c, f"results_request:{eid}:{uid}", uid,
@@ -1010,6 +1027,8 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 return bool(c.execute("""SELECT 1 FROM entries WHERE event_id=? AND user_id=?
                                          AND status='confirmed' AND paid=0 AND joined_at=?""",
                                       (n["event_id"], n["user_id"], float(n["dedupe"].rsplit(":", 1)[1]))).fetchone())
+        if n["kind"] == "results_request" and n["event_id"]:
+            return not is_training(self.event(n["event_id"]))
         if n["kind"] == "play_interest":
             day = n["dedupe"].split(":")[1]
             with self.db() as c:

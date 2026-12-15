@@ -95,3 +95,24 @@ def changes_v3(before, counts, places, mode, rows):
             if place == 1:
                 changes[uid] = max(changes[uid], .020)
     return changes
+
+
+def changes_v4(before, counts, places, mode, rows):
+    """Preserve the sign of a won/lost court; use margin to scale, not reverse it."""
+    if mode != "rounds":
+        return changes_v3(before, counts, places, mode, rows)
+    residuals = defaultdict(list)
+    for a,b,c,d,x,y in rows:
+        prob = expected((before[a]+before[b])/2, (before[c]+before[d])/2)
+        result = 1.0 if x > y else 0.0 if x < y else .5
+        weight = .75 + .25 * min(1,4*abs(x-y)/(x+y)) if x != y else 1.0
+        r = (result-prob)*weight
+        for uid, value in ((a,r),(b,r),(c,-r),(d,-r)):
+            residuals[uid].append(value)
+    changes = {}
+    for uid,rating in before.items():
+        cap = .25 if counts.get(uid,0) < 3 else .15
+        mean = sum(residuals[uid])/max(1,len(residuals[uid]))
+        delta = max(-rating,-cap,min(cap,cap*mean))
+        changes[uid] = max(delta,.020) if places.get(uid) == 1 and len(before) >= 2 else delta
+    return changes
