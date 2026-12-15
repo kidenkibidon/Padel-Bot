@@ -1145,46 +1145,46 @@ class App(LiveRoundUI, CourtCatalogUI):
         self.send(uid, f"Турнир №{eid} сохранён. Проверьте предпросмотр перед публикацией.")
         self.admin_event(uid, eid)
 
-    def registration_post(self, chat):
-        keyboard = {"inline_keyboard": [[{"text": "Выбрать уровень игры", "url": f"https://t.me/{self.username}?start=register"}],
+    def registration_post(self, chat, allow_create=True):
+        keyboard = {"inline_keyboard": [[{"text": "Открыть бота", "url": f"https://t.me/{self.username}?start=menu"}],
+                                         [{"text": "Выбрать уровень игры", "url": f"https://t.me/{self.username}?start=register"}],
                                          [{"text": "Мой Рейтинг 🏆", "callback_data": "ranking:all:0"}]]}
         key = f"registration_post:{chat}"
         mid = self.s.get_setting(key)
-        text = "🎾 <b>PADEL ESCAPE</b>\nВыберите свой уровень игры D–A один раз. Имя берётся из профиля Telegram.\nПосле турниров числовой рейтинг и буквенный уровень обновляются автоматически.\nНажмите кнопку и затем Start в личном чате бота."
+        if not mid:
+            # Recover only our own visible registration pin after a stateless restart.
+            message = self.api.call("getChat", chat_id=chat).get("pinned_message") or {}
+            body = message.get("text") or ""
+            if (message.get("from", {}).get("id") == self.bot_id
+                    and body.startswith("🎾 PADEL ESCAPE")
+                    and "Выберите свой уровень игры" in body):
+                mid = message.get("message_id")
+        text = ("🎾 <b>PADEL ESCAPE</b>\nВыберите свой уровень игры один раз в личном чате. "
+                "Там же находятся турниры, ваши записи и профиль.\n"
+                "Запись на конкретный турнир — кнопками под его карточкой. "
+                "Ответ на нажатие виден только вам.")
         if mid:
             try:
-                self.edit("editMessageText", chat_id=chat, message_id=mid, text=text, parse_mode="HTML", reply_markup=keyboard)
+                self.edit("editMessageText", chat_id=chat, message_id=mid, text=text,
+                          parse_mode="HTML", reply_markup=keyboard)
             except APIError as exc:
-                if exc.code != 400:
+                if exc.code != 400 or "message to edit not found" not in exc.description.casefold():
                     raise
-                mid = None
-        if not mid:
-            m = self.send(chat, text, keyboard)
-            mid = m["message_id"]
-            self.s.setting(key, mid)
+            else:
+                self.s.setting(key, mid)
+                return
+        if not allow_create:
+            return
+        m = self.send(chat, text, keyboard)
+        mid = m["message_id"]
+        self.s.setting(key, mid)
         self.api.call("pinChatMessage", chat_id=chat, message_id=mid, disable_notification=True)
 
     def welcome(self, chat, user, stamp):
         bound = self.s.get_setting("group_id", self.group)
-        if not bound or int(bound) != chat or user.get("is_bot"):
-            return
-        key = f"welcome:{chat}:{user['id']}"
-        previous = self.s.get_setting(key)
-        if previous is not None and abs(stamp - previous) <= 5:
-            return
-        self.s.touch_user(user)
-        name = " ".join(filter(None, [user.get("first_name"), user.get("last_name")])) or "Игрок"
-        # Neutralize @ and phone-like profile names to avoid automatic Telegram links.
-        name = name.replace("@", "＠")
-        name = "".join(ch + "\u200b" if ch.isdigit() else ch for ch in name)
-        profile = self.s.user(user["id"])
-        keyboard = None
-        text = esc(name) + ", добро пожаловать! 🎾"
-        if not profile.get("level"):
-            text += "\nВыберите свой уровень игры D–A один раз по кнопке ниже."
-            keyboard = {"inline_keyboard": [[{"text": "Выбрать рейтинг", "url": f"https://t.me/{self.username}?start=register"}]]}
-        self.send(chat, text, keyboard)
-        self.s.setting(key, stamp)
+        if bound and int(bound) == chat and not user.get("is_bot"):
+            # The pinned entry point replaces individual welcome posts.
+            self.s.touch_user(user)
 
     def member_update(self, member):
         def active(value):
@@ -1201,8 +1201,10 @@ class App(LiveRoundUI, CourtCatalogUI):
             return
         self.s.touch_user(m["from"], private)
         text = m.get("text", "").strip()
-        cmd = text.split()[0].split("@")[0] if text else ""
-        if cmd == "/id":
+        cmd, _, destination = (text.split()[0] if text else "").partition("@")
+        if cmd.startswith("/") and destination and destination.casefold() != self.username.casefold():
+            return
+        if cmd == "/id" and private:
             self.send(chat, f"Ваш Telegram ID: <code>{uid}</code>\nID чата: <code>{chat}</code>")
             return
         if cmd == "/rating":
@@ -1224,8 +1226,10 @@ class App(LiveRoundUI, CourtCatalogUI):
                     if exists:
                         raise RuleError("Уже есть опубликованные карточки в другой группе. Перенос требует отдельной настройки.")
                 self.s.setting("group_id", chat)
-                self.send(chat, "Группа подключена.")
                 self.registration_post(chat)
+            elif cmd == "/tournaments" and int(self.s.get_setting("group_id", self.group) or 0) == chat:
+                if self.s.user(uid).get("private_started"):
+                    self.event_list(uid, "events")
             return
         if cmd == "/cancel":
             self.pause_wizard(uid)
@@ -1990,6 +1994,20 @@ def start_health_server():
     return server
 
 
+def configure_private_commands(api):
+    api.call("setMyCommands", scope={"type": "all_private_chats"}, commands=[
+        {"command": "start", "description": "Меню и регистрация"},
+        {"command": "tournaments", "description": "Ближайшие турниры"},
+        {"command": "my", "description": "Мои регистрации"},
+        {"command": "rating", "description": "Мой Рейтинг 🏆"},
+        {"command": "admin", "description": "Админка"},
+        {"command": "id", "description": "Мой Telegram ID"},
+        {"command": "cancel", "description": "Отменить текущий ввод"},
+    ])
+    # Remove the old global command list that appeared in group chats.
+    api.call("deleteMyCommands", scope={"type": "default"})
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="Validate local configuration without Telegram connection")
@@ -2026,15 +2044,16 @@ def main():
         raise SystemExit("У бота уже настроен webhook. Отключите прежний сервис до запуска polling.")
     app = App(store, api, int(owner), admins, int(group) if group else None, info["username"], levels)
     app.bot_id = info["id"]
-    api.call("setMyCommands", commands=[
-        {"command": "start", "description": "Меню и регистрация"},
-        {"command": "tournaments", "description": "Ближайшие турниры"},
-        {"command": "my", "description": "Мои регистрации"},
-        {"command": "rating", "description": "Мой Рейтинг 🏆"},
-        {"command": "admin", "description": "Админка"},
-        {"command": "id", "description": "Мой Telegram ID"},
-        {"command": "cancel", "description": "Отменить текущий ввод"},
-    ])
+    try:
+        configure_private_commands(api)
+    except APIError as exc:
+        LOG.warning("Could not set private command scope: %s", exc)
+    bound = store.get_setting("group_id", group)
+    if bound:
+        try:
+            app.registration_post(int(bound), allow_create=False)
+        except (APIError, ValueError) as exc:
+            LOG.warning("Could not refresh the existing registration pin: %s", exc)
     running = True
     def stop(*_):
         nonlocal running
