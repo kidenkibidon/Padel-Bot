@@ -112,6 +112,46 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.api.calls[-1][0], "sendMessage")
         self.assertIn("Состав турнира", self.api.calls[-1][1]["text"])
 
+    def test_admin_can_withdraw_self_confirmed_player_with_payment_preserved(self):
+        self.s.join(self.eid, 1, "go")
+        self.s.paid(999, self.eid, 1, True)
+        joined = self.s.entry(self.eid, 1)["joined_at"]
+        self.s.organizer_check(999, self.eid, 1, True, joined)
+        self.repeat_click(f"participant:{self.eid}:1")
+        self.repeat_click(self.repeat_buttons()["Снять с турнира"])
+        self.assertEqual(self.s.entry(self.eid, 1)["status"], "confirmed")
+        confirm = self.repeat_buttons()["Подтвердить снятие"]
+        self.repeat_click(confirm, uid=2)
+        self.assertEqual(self.s.entry(self.eid, 1)["status"], "confirmed")
+        self.repeat_click(confirm)
+        self.repeat_click(confirm)
+        self.assertEqual(self.s.entry(self.eid, 1)["status"], "declined")
+        self.assertEqual(self.s.entry(self.eid, 1)["paid_amount"], 15000)
+        self.assertNotIn(1, self.s.organizer_checked(self.eid))
+        self.assertEqual(self.s.join(self.eid, 2, "go"), "confirmed")
+
+    def test_admin_can_add_after_registration_closed_before_start(self):
+        self.now = self.data["close_at"] + 1
+        self.s.tick()
+        self.assertEqual(self.s.event(self.eid)["status"], "closed")
+        with self.assertRaisesRegex(RuleError, "Запись закрыта"):
+            self.s.join(self.eid, 1, "go")
+        self.repeat_click(f"ae:{self.eid}")
+        self.repeat_click(self.repeat_buttons()["Добавить игрока"])
+        self.repeat_text(self.s.player_ref(1))
+        self.repeat_click(self.repeat_buttons()["Подтвердить"])
+        self.assertEqual(self.s.entry(self.eid, 1)["status"], "confirmed")
+
+    def test_admin_cannot_withdraw_a_player_with_saved_round(self):
+        for uid in (1, 2, 3, 4):
+            self.s.join(self.eid, uid, "go")
+        self.s.live_save_round(999,self.eid,1,
+                               [{"a":["p:1","p:2"],"b":["p:3","p:4"],"score_a":12,"score_b":8}],
+                               self.s.live_rounds(self.eid)["revision"])
+        with self.assertRaisesRegex(RuleError, "сыгранный раунд"):
+            self.s.withdraw_preview(self.eid,1)
+        self.assertEqual(self.s.entry(self.eid,1)["status"],"confirmed")
+
     def test_profile_unique_after_username_change(self):
         self.s.touch_user({"id": 1, "first_name": "New", "username": "new_name"}, True)
         self.s.register(1, "Different", "A")

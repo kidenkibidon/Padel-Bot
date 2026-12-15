@@ -537,6 +537,20 @@ class App(LiveRoundUI, CourtCatalogUI):
             buttons.append(nav)
         self.send(uid, f"Участники · {page+1}/{pages} · всего {len(rows)}", kb(buttons))
 
+    def withdraw_prompt(self, uid, eid, target):
+        self.admin(uid)
+        expected = self.s.withdraw_preview(eid, target)
+        token = secrets.token_hex(4)
+        profile = self.s.user(target)
+        self.pause_wizard(uid)
+        self.s.session(uid, {"kind":"withdraw_review","token":token,"eid":eid,
+                              "target":target,"expected":expected})
+        text = f"Снять игрока {player(profile)} с турнира T-{eid:05d}? Место освободится."
+        if expected[3]:
+            text += "\nОтметка об оплате сохранится для проверки. Возврат не производится автоматически."
+        self.send(uid, text, kb([[("Подтвердить снятие", f"withdraw_yes:{token}"),
+                                 ("Отмена", f"withdraw_no:{token}")]]))
+
     def person(self, uid, target, eid=None):
         self.admin(uid)
         u = self.s.user(target)
@@ -553,9 +567,15 @@ class App(LiveRoundUI, CourtCatalogUI):
             if not en:
                 raise RuleError("Нет записи игрока.")
             text += f"\nСтатус: {LABELS[en['status']]}\nОплата: " + ("Оплачено" if en["paid"] else "Не оплачено")
+            event = self.s.event(eid)
             rows += [[("Оплачено", f"paid:{eid}:{target}:1"), ("Не оплачено", f"paid:{eid}:{target}:0")],
-                     [("В основной состав", f"move:{eid}:{target}:go")],
-                     [("В неуверенные", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
+                     [("В основной состав", f"move:{eid}:{target}:go")]]
+            if en["status"] == "confirmed":
+                if event["status"] in ("published", "closed"):
+                    rows += [[("Снять с турнира", f"withdraw:{eid}:{target}"),
+                              ("В неуверенные", f"move:{eid}:{target}:queue")]]
+            else:
+                rows += [[("В неуверенные", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
             if en["status"] == "confirmed":
                 checked = target in self.s.organizer_checked(eid)
                 if checked:
@@ -1705,10 +1725,27 @@ class App(LiveRoundUI, CourtCatalogUI):
         elif a == "paid":
             self.s.paid(uid, int(p[1]), int(p[2]), p[3] == "1")
             self.person(uid, int(p[2]), int(p[1]))
+        elif a == "withdraw":
+            self.withdraw_prompt(uid, int(p[1]), int(p[2]))
+        elif a in ("withdraw_yes", "withdraw_no"):
+            s = self.s.session(uid)
+            if not s or s.get("kind") != "withdraw_review" or s.get("token") != p[1]:
+                raise RuleError("Подтверждение устарело. Откройте игрока заново.")
+            eid, target = s["eid"], s["target"]
+            if a == "withdraw_yes":
+                self.s.withdraw_apply(uid, eid, target, s["expected"])
+                self.send(uid, "Игрок снят с турнира. Место освобождено.")
+            self.s.session(uid, clear=True)
+            self.person(uid, target, eid)
         elif a == "move":
-            state = self.s.join(int(p[1]), int(p[2]), p[3], force=True, actor=uid)
+            eid, target = int(p[1]), int(p[2])
+            entry = self.s.entry(eid, target)
+            if entry and entry["status"] == "confirmed" and p[3] == "no":
+                self.withdraw_prompt(uid, eid, target)
+                return
+            state = self.s.join(eid, target, p[3], force=True, actor=uid)
             self.send(uid, f"Новый статус: {LABELS[state]}.")
-            self.person(uid, int(p[2]), int(p[1]))
+            self.person(uid, target, eid)
         elif a == "psearch":
             self.s.session(uid, {"kind": "psearch"})
             self.send(uid, "Введите код игрока P-… из его личного профиля.")

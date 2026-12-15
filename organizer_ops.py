@@ -100,3 +100,33 @@ class OrganizerOps:
             c.execute("UPDATE events SET dirty=1 WHERE id=?", (eid,))
             self.audit(c, actor, "roster_backfill" if actual[0]=="completed" else "roster_change", [eid,old_uid,uid])
             self._fill(c,eid)
+
+    def _withdraw_review(self, c, eid, uid):
+        from core import RuleError
+        event = self._event(c, eid)
+        if event["status"] not in ("published", "closed"):
+            raise RuleError("Снять игрока можно только до завершения турнира.")
+        entry = c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid,uid)).fetchone()
+        if not entry or entry["status"] != "confirmed":
+            raise RuleError("Игрок уже не в основном составе.")
+        if c.execute("SELECT 1 FROM event_results WHERE event_id=? LIMIT 1", (eid,)).fetchone():
+            raise RuleError("Итоги уже сохранены. Состав не изменён.")
+        if f"p:{uid}" in self._live_data(c, eid)["games"]:
+            raise RuleError("У игрока уже есть сыгранный раунд. Сначала проверьте результаты раунда.")
+        return [event["status"], event["revision"], entry["joined_at"], entry["paid"], entry["paid_amount"]]
+
+    def withdraw_preview(self, eid, uid):
+        with self.db() as c:
+            return self._withdraw_review(c, eid, uid)
+
+    def withdraw_apply(self, actor, eid, uid, expected):
+        from core import RuleError
+        with self.db() as c:
+            if self._withdraw_review(c, eid, uid) != expected:
+                raise RuleError("Состав или оплата изменились. Откройте новый предпросмотр.")
+            c.execute("""UPDATE entries SET status='declined',ready_at=NULL,offer_until=NULL
+                         WHERE event_id=? AND user_id=?""", (eid,uid))
+            c.execute("DELETE FROM organizer_checks WHERE event_id=? AND user_id=?", (eid,uid))
+            c.execute("UPDATE events SET dirty=1 WHERE id=?", (eid,))
+            self.audit(c, actor, "organizer_withdraw", [eid,uid])
+            self._fill(c,eid)
