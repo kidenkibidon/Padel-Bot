@@ -152,6 +152,28 @@ class DomainTests(unittest.TestCase):
             self.s.withdraw_preview(self.eid,1)
         self.assertEqual(self.s.entry(self.eid,1)["status"],"confirmed")
 
+    def test_admin_user_search_matches_name_nickname_and_username_in_large_roster(self):
+        for i in range(50,460):
+            self.s.touch_user({"id":i, "first_name":"Другой игрок", "username":f"player_{i}"}, True)
+            self.s.register(i,"","C")
+        self.s.touch_user({"id":459,"first_name":"Пётр","last_name":"Грачёв","username":"PJServe"},True)
+        self.s.set_nickname(459,"Капитан")
+        self.s.touch_user({"id":460,"first_name":"Не зарегистрирован","username":"PJServeNew"},True)
+        self.repeat_click("users:0")
+        self.repeat_click(self.repeat_buttons()["Найти игрока"])
+        for value in ("грачев ПЕТ", "капит", "@pJsErVe"):
+            self.repeat_text(value)
+            buttons = self.repeat_buttons()
+            self.assertEqual([v for v in buttons.values() if v.startswith("person:")], ["person:459"])
+        self.repeat_click("person:459")
+        self.assertIn("К результатам поиска", self.repeat_buttons())
+        self.repeat_click(self.repeat_buttons()["К результатам поиска"])
+        self.repeat_text("совсемнет")
+        self.assertIn("найдено: 0", self.api.calls[-1][1]["text"])
+        self.assertIn("Все участники", self.repeat_buttons())
+        self.repeat_click("users_search",uid=2)
+        self.assertIsNone(self.s.session(2))
+
     def test_profile_unique_after_username_change(self):
         self.s.touch_user({"id": 1, "first_name": "New", "username": "new_name"}, True)
         self.s.register(1, "Different", "A")

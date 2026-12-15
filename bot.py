@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import re
+import unicodedata
 import os
 import secrets
 import signal
@@ -508,34 +509,64 @@ class App(LiveRoundUI, CourtCatalogUI):
                   kb([[(f"{hours} ч", f"pay:{eid}:{version}:{action}:{hours}") for hours in (1, 2, 3, 4)],
                       [("К турниру", f"ae:{eid}")]]))
 
-    def users_page(self, uid, page, eid=None):
+    @staticmethod
+    def player_search_key(text):
+        normalized = unicodedata.normalize("NFKC", text or "").casefold().replace("ё", "е")
+        return " ".join(normalized.replace("@", " ").split())
+
+    def users_page(self, uid, page, eid=None, search=None):
         self.admin(uid)
         if eid is None:
             with self.s.db() as c:
                 rows = [dict(r) for r in c.execute("SELECT * FROM users WHERE level IS NOT NULL ORDER BY id")]
         else:
             rows = self.s.entries(eid)
+        if search:
+            terms = self.player_search_key(search["query"]).split()
+            matches = []
+            for row in rows:
+                fields = [self.player_search_key(row.get(key)) for key in ("nickname","display","full_name","username")]
+                if all(any(term in field for field in fields) for term in terms):
+                    query = " ".join(terms)
+                    quality = 0 if query in fields else 1 if any(field.startswith(query) for field in fields) else 2
+                    label = next((field for field in fields if field), "")
+                    matches.append((quality,label,row["id"],row))
+            rows = [item[3] for item in sorted(matches, key=lambda item: item[:3])]
         pages = max(1, (len(rows)+9)//10)
         page = min(max(page, 0), pages-1)
         checked = self.s.organizer_checked(eid) if eid is not None else set()
-        buttons = []
+        buttons = [[("Найти игрока", "users_search")]] if eid is None else []
         for r in rows[page*10:(page+1)*10]:
             rid = r.get("user_id", r.get("id"))
             label = (r.get("nickname") or r.get("full_name") or r.get("username") or r["display"])[:35]
+            if search and r.get("username"):
+                label = label[:27] + " · @" + r["username"][:24]
+            elif search and r.get("nickname") and r.get("display") and r["display"] != r["nickname"]:
+                label = label[:27] + " · " + r["display"][:24]
             if eid is not None:
                 label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
             if rid in checked:
                 label = "☑️ " + label
             buttons.append([(label, f"person:{rid}" if eid is None else f"participant:{eid}:{rid}")])
         nav = []
-        target = "users" if eid is None else f"participants:{eid}"
+        target = f"users_search_page:{search['token']}" if search else "users" if eid is None else f"participants:{eid}"
         if page:
             nav.append(("←", f"{target}:{page-1}"))
         if page+1 < pages:
             nav.append(("→", f"{target}:{page+1}"))
         if nav:
             buttons.append(nav)
-        self.send(uid, f"Участники · {page+1}/{pages} · всего {len(rows)}", kb(buttons))
+        if search:
+            self.s.session(uid,{**search, "page":page})
+            text = f"Поиск: <b>{esc(search['query'])}</b> · найдено: {len(rows)}"
+            if rows:
+                text += f" · страница {page+1}/{pages}"
+            else:
+                text += "\nПопробуйте другую часть имени. Видны только зарегистрированные в боте."
+            buttons.append([("Все участники", "users:0")])
+        else:
+            text = f"Участники · {page+1}/{pages} · всего {len(rows)}"
+        self.send(uid, text, kb(buttons))
 
     def withdraw_prompt(self, uid, eid, target):
         self.admin(uid)
@@ -584,6 +615,9 @@ class App(LiveRoundUI, CourtCatalogUI):
                            f"oc:{eid}:{target}:{int(not checked)}:{en['joined_at']}")]]
                 if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
                     rows += [[("Заменить игрока", f"rstart:{eid}:{target}")]]
+        s = self.s.session(uid) if eid is None else None
+        if s and s.get("kind") == "users_search" and s.get("query"):
+            rows.append([("К результатам поиска", f"users_search_page:{s['token']}:{s.get('page',0)}")])
         self.send(uid, text, kb(rows))
 
     def personal_history(self, uid, page=0):
@@ -1240,7 +1274,12 @@ class App(LiveRoundUI, CourtCatalogUI):
             self.menu(uid)
             return
         self.admin(uid)
-        if kind == "signup_guest":
+        if kind == "users_search":
+            key = self.player_search_key(text)
+            if not 2 <= len(key) <= 80 or text.startswith("/") or len(text) > 100:
+                raise RuleError("Введите хотя бы два символа имени, никнейма или @username.")
+            self.users_page(uid, 0, search={**session, "query":text, "token":secrets.token_hex(4)})
+        elif kind == "signup_guest":
             eid = session["eid"]
             name, sep, rating = text.rpartition("|")
             try:
@@ -1707,7 +1746,19 @@ class App(LiveRoundUI, CourtCatalogUI):
         elif a == "participants":
             self.users_page(uid, int(p[2]), int(p[1]))
         elif a == "users":
+            if (self.s.session(uid) or {}).get("kind") == "users_search":
+                self.s.session(uid, clear=True)
             self.users_page(uid, int(p[1]))
+        elif a == "users_search":
+            self.pause_wizard(uid)
+            self.s.session(uid, {"kind":"users_search"})
+            self.send(uid, "Введите часть имени, никнейма или @username (от двух символов).",
+                      kb([[("Все участники", "users:0")]]))
+        elif a == "users_search_page":
+            search = self.s.session(uid)
+            if not search or search.get("kind") != "users_search" or search.get("token") != p[1]:
+                raise RuleError("Этот поиск устарел. Нажмите «Найти игрока» заново.")
+            self.users_page(uid, int(p[2]), search=search)
         elif a == "person":
             self.person(uid, int(p[1]))
         elif a == "participant":
