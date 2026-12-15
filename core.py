@@ -8,12 +8,12 @@ from contextlib import contextmanager
 
 
 LEVEL_START_RATINGS = {"D": 1.50, "D+": 2.25, "C": 2.75, "C+": 3.25,
-                       "B-": 4.50, "B": 4.00, "B+": 5.25, "A": 6.50}
+                       "B-": 4.00, "B": 4.50, "B+": 5.25, "A": 6.50}
 
 
 # Gaps keep the lower category until the next explicit threshold.
 LEVEL_THRESHOLDS = [(0.0, "D"), (2.0, "D+"), (2.5, "C"), (3.0, "C+"),
-                    (4.0, "B"), (4.5, "B-"), (5.0, "B+"), (6.0, "A")]
+                    (4.0, "B-"), (4.5, "B"), (5.0, "B+"), (6.0, "A")]
 
 
 def level_for_rating(value):
@@ -77,16 +77,10 @@ class Store:
             columns = {r[1] for r in c.execute("PRAGMA table_info(users)")}
             if "rating_seed" not in columns:
                 c.execute("ALTER TABLE users ADD COLUMN rating_seed REAL")
-            for level, value in LEVEL_START_RATINGS.items():
-                c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed IS NULL", (value, level))
-        if self.get_setting("rating_algorithm") != "community-v3-b-seeds":
-            with self.db() as c:
-                # Correct the previous shared B/B- baseline once, then replay history.
-                for level in ("B", "B-"):
-                    c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed=4.25",
-                              (LEVEL_START_RATINGS[level], level))
-                self._rebuild_ratings(c)
-                c.execute("INSERT OR REPLACE INTO settings VALUES('rating_algorithm',?)", (json.dumps("community-v3-b-seeds"),))
+                # Initialize genuinely old schemas only. A deploy must not re-seed
+                # players in an existing rating database or replay saved results.
+                for level, value in LEVEL_START_RATINGS.items():
+                    c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed IS NULL", (value, level))
 
     @contextmanager
     def db(self):
