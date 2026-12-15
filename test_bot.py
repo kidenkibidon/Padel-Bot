@@ -460,6 +460,43 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(len(self.s.events()), 2)
         self.assertEqual(self.s.events()[-1]["status"], "draft")
 
+    def test_payment_link_button_and_note_render_in_same_live_card(self):
+        url = "https://checkout.example/pay?event=42&lang=ru"
+        self.repeat_click(f"edit_pay_url:{self.eid}")
+        self.assertEqual(FIELDS[self.s.session(999)["index"]][0], "payment_url")
+        for bad in ("http://checkout.example/pay", "https://checkout.example@other.example/pay",
+                    "https://checkout.example:9999/pay", "https://checkout.example/with space"):
+            self.repeat_text(bad)
+            self.assertEqual(FIELDS[self.s.session(999)["index"]][0], "payment_url")
+        self.repeat_text(url)
+        self.assertIsNone(self.s.session(999))
+        self.assertEqual(self.s.event(self.eid)["payment_url"], url)
+        self.app.refresh()
+        cards = [p for m,p in self.api.calls if m == "sendPhoto" and p.get("chat_id") == -123]
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertTrue(card["caption"].endswith("<b>Запись строго после предоплаты ❗️</b>"))
+        self.assertNotIn(url, card["caption"])
+        self.assertEqual(card["reply_markup"]["inline_keyboard"][0][0],
+                         {"text":"💳 ОПЛАТИТЬ","style":"success","url":url})
+        self.assertLessEqual(telegram_length(card["caption"]), 1024)
+        self.repeat_click(f"edit_pay_url:{self.eid}")
+        self.repeat_click(self.repeat_buttons()["Без ссылки"])
+        self.app.refresh()
+        edits = [p for m,p in self.api.calls if m == "editMessageMedia" and p.get("chat_id")==-123]
+        self.assertNotIn("предоплаты", edits[-1]["media"]["caption"])
+        self.assertFalse(any("url" in row[0] for row in edits[-1]["reply_markup"]["inline_keyboard"]))
+
+    def test_payment_link_is_not_copied_or_shown_on_cancelled_event(self):
+        self.s.save_event(999, dict(self.data, payment_url="https://checkout.example/specific"), self.eid)
+        self.repeat_click(f"repeat:{self.eid}")
+        self.assertNotIn("payment_url", self.s.session(999)["data"])
+        self.repeat_click(f"copy:{self.eid}")
+        self.assertNotIn("payment_url", self.s.session(999)["data"])
+        self.s.change_status(999, self.eid, "cancelled")
+        self.assertNotIn("предоплаты", self.app.card_text(self.s.event(self.eid)))
+        self.assertFalse(any("url" in row[0] for row in self.app.event_keyboard(self.eid)["inline_keyboard"]))
+
     def test_full_admin_wizard_to_publication(self):
         self.app.admin_callback(999, ["new"])
         inputs = [
@@ -476,6 +513,8 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(event["price"], 15050)
         self.assertEqual(event["capacity"], 8)
         self.assertEqual(event["status"], "draft")
+        self.assertEqual(FIELDS[self.s.session(999)["index"]][0], "payment_url")
+        self.wiz("skip")
         self.assertIsNone(self.s.session(999))
         self.app.admin_callback(999, ["publish", str(event["id"])])
         self.app.refresh()
