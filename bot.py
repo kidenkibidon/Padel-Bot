@@ -368,7 +368,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                 if not r.get("guest") and (r["user_id"] in checked or (organizer and r["status"] == "confirmed")):
                     rating = self.s.rating_profile(r["user_id"])["rating"]
                     name = (compact.get("nickname") or compact.get("display") or "Игрок").replace("@", "＠")
-                    label = f"{esc(name)} · {rating:.2f} {esc(compact.get('level') or '—')}"
+                    label = f"{esc(name)} · {rating:.3f} {esc(compact.get('level') or '—')}"
                 mark = " ☑️" if r["user_id"] in checked else ""
                 line = f"\n{index}. {label}{mark}"
                 if index == 1:
@@ -406,7 +406,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             if r["user_id"] in checked:
                 name = (r.get("nickname") or r.get("display") or "Игрок").replace("@", "＠")
                 rating = self.s.rating_profile(r["user_id"])["rating"]
-                label = f"{esc(name)} · {rating:.2f} {esc(r.get('level') or '—')} ☑️"
+                label = f"{esc(name)} · {rating:.3f} {esc(r.get('level') or '—')} ☑️"
             lines.append(f"{index}. {label} — {LABELS[r['status']]}")
         if not entries:
             lines.append("Пока никто не записался.")
@@ -546,7 +546,7 @@ class App(LiveRoundUI, CourtCatalogUI):
 
     def level_prompt(self, uid):
         self.send(uid, "Выберите свой стартовый уровень игры. Далее числовой рейтинг и буквенный уровень будут обновляться по результатам турниров.",
-                  kb([[(f"{level} · {LEVEL_START_RATINGS[level]:.2f}", f"level_v2:{level}")] for i, level in enumerate(self.levels)]))
+                  kb([[(f"{level} · {LEVEL_START_RATINGS[level]:.3f}", f"level_v2:{level}")] for i, level in enumerate(self.levels)]))
 
     def admin_menu(self, uid):
         self.admin(uid)
@@ -687,7 +687,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             if eid is not None or rid in checked:
                 rating = self.s.rating_profile(rid)
                 mark = " ☑️" if rid in checked else ""
-                label = f"{label} · {rating['rating']:.2f} {rating.get('level') or '—'}{mark}"
+                label = f"{label} · {rating['rating']:.3f} {rating.get('level') or '—'}{mark}"
             if eid is not None:
                 label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
             buttons.append([(label, f"person:{rid}" if eid is None else f"participant:{eid}:{rid}")])
@@ -779,7 +779,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             court = " · " + esc(row["court"][:40]) if row["court"] else ""
             lines.append(f"\n<b>{date} · {label}</b>{court}\n"
                          f"Место: {row['place']} из {row['participants']}\n"
-                         f"Рейтинг: {row['before_rating']:.2f} → {row['after_rating']:.2f} ({delta}) · {esc(row['level'])}")
+                         f"Рейтинг: {row['before_rating']:.3f} → {row['after_rating']:.3f} ({delta}) · {esc(row['level'])}")
         rows = []
         nav = []
         if history["page"]:
@@ -794,7 +794,7 @@ class App(LiveRoundUI, CourtCatalogUI):
     def rating_profile_text(self, uid, checked=False):
         rating = self.s.rating_profile(uid)
         level = esc(rating.get("level") or "—")
-        text = f"Мой Рейтинг 🏆: {rating['rating']:.2f}"
+        text = f"Мой Рейтинг 🏆: {rating['rating']:.3f}"
         if checked:
             text += f" {level} ☑️"
         ref = self.s.player_ref(uid)
@@ -826,7 +826,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             name = player["display"].replace("@", "＠")[:40]
             flag = " · предвар." if player["rated_events"] < 3 else ""
             mark = " ☑️" if player["user_id"] in checked else ""
-            text.append(f"{i}. {esc(name)} · <b>{player['rating']:.2f}</b> · {esc(player.get('level') or '—')}{mark}{flag}")
+            text.append(f"{i}. {esc(name)} · <b>{player['rating']:.3f}</b> · {esc(player.get('level') or '—')}{mark}{flag}")
         if not players:
             text.append("Пока нет результатов. Рейтинг появится после подтверждения итогов турнира.")
         rows = [[("Все", "ranking:all:0")]]
@@ -845,13 +845,13 @@ class App(LiveRoundUI, CourtCatalogUI):
 
     def rating_rules(self, chat):
         self.admin(chat)
-        seeds = "; ".join(f"{name} — {seed:.2f}" for name, _, seed in LEVEL_BANDS)
-        thresholds = "; ".join(f"{name} от {minimum:.2f}" for name, minimum, _ in LEVEL_BANDS)
+        seeds = "; ".join(f"{name} — {seed:.3f}" for name, _, seed in LEVEL_BANDS)
+        thresholds = "; ".join(f"{name} от {minimum:.3f}" for name, minimum, _ in LEVEL_BANDS)
         self.send(chat, "<b>Как считается рейтинг</b>\n"
                   f"Старт по уровню: {seeds}.\n"
                   "Срока действия и сезонного обнуления нет.\n"
                   "По местам или итоговым очкам бот сравнивает вас со всем составом по рейтингу до игры. В режиме очков учитывается относительная разница итогов, а в режиме раундов — состав сыгравших пар и счёт.\n"
-                  "Сила соперников по-прежнему влияет на прибавку. Первое место в новом рейтинговом турнире даёт не меньше +0.02, в том числе при общем первом месте.\n"
+                  "Сила соперников по-прежнему влияет на прибавку. Первое место в новом рейтинговом турнире даёт не меньше +0.020, в том числе при общем первом месте.\n"
                   "Для новых результатов во всех форматах: максимум ±0.25 за каждый из первых 3 рейтинговых турниров и ±0.15 далее. Рейтинг не опускается ниже нуля; бонуса за участие нет.\n"
                   "Ничья даёт сигнал 0.50; по местам победа/поражение дают 0.75/0.25. Если есть счёт, тот же сигнал уточняется по относительной разнице. Старые турниры сохраняют прежнюю формулу.\n"
                   "При исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\n"
@@ -874,7 +874,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             if uid in changes:
                 history = changes[uid]
                 delta = history["delta"]
-                line += f" · {history['after_rating']:.2f} ({format_rating_delta(delta)})"
+                line += f" · {history['after_rating']:.3f} ({format_rating_delta(delta)})"
             rows.append(line)
         return "\n".join(rows)
 
@@ -1642,7 +1642,7 @@ class App(LiveRoundUI, CourtCatalogUI):
                 self.group_open_private(q, "register")
                 return
             rating = self.s.rating_profile(uid)
-            lines = [f"Мой Рейтинг 🏆: {rating['rating']:.2f} · {rating.get('level') or '—'}"]
+            lines = [f"Мой Рейтинг 🏆: {rating['rating']:.3f} · {rating.get('level') or '—'}"]
             if rating["rank"] is not None:
                 lines.append(f"Место в группе: {rating['rank']}")
             lines.append(f"Сыграно турниров: {self.s.tournaments_played(uid)}")
@@ -1963,7 +1963,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             eid = int(p[2]) if len(p) > 2 else 0
             self.send(uid, "Выберите новый уровень. Рейтинг начнёт считаться от стартового значения этого уровня. "
                            "История уже сыгранных турниров не изменится.",
-                      kb([[(f"{v} · {LEVEL_START_RATINGS[v]:.2f}", f"setlevel_v3:{target}:{v}:{eid}")] for v in self.levels]))
+                      kb([[(f"{v} · {LEVEL_START_RATINGS[v]:.3f}", f"setlevel_v3:{target}:{v}:{eid}")] for v in self.levels]))
         elif a in ("setlevel", "setlevel_v2"):
             raise RuleError("Меню смены уровня обновилось. Откройте карточку игрока заново.")
         elif a == "setlevel_v3":

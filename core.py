@@ -27,8 +27,8 @@ LEGACY_START_RATINGS = {"D": 1.50, "D+": 2.25, "C": 2.75, "C+": 3.25,
 
 
 def level_for_rating(value):
-    # Match the two-decimal rating displayed to players at category boundaries.
-    value = round(value, 2)
+    # Match the three-decimal rating displayed to players at category boundaries.
+    value = round(value, 3)
     level = "D"
     for minimum, name in LEVEL_THRESHOLDS:
         if value + 1e-10 >= minimum:
@@ -37,7 +37,7 @@ def level_for_rating(value):
 
 
 def format_rating_delta(value):
-    return f"{value:+.2f}" if round(value, 2) else "0.00"
+    return f"{value:+.3f}" if round(value, 3) else "0.000"
 
 
 class RuleError(Exception):
@@ -744,7 +744,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         title = "Итоги турнира обновлены 🎾" if updated else "Турнир завершён 🎾"
         return (f"{title}\n{date} · {row['format']}\n{row['court']}\n"
                 f"Ваше место: {row['place']} из {row['participants']}\n"
-                f"Рейтинг за турнир: {row['before_rating']:.2f} → {row['after_rating']:.2f} ({delta}) · {row['level']}")
+                f"Рейтинг за турнир: {row['before_rating']:.3f} → {row['after_rating']:.3f} ({delta}) · {row['level']}")
 
     def request_results(self, c, eid):
         admins = c.execute("SELECT value FROM settings WHERE key='result_admins'").fetchone()
