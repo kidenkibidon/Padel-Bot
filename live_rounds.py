@@ -2,6 +2,7 @@
 import json
 import math
 from scoring import point_places
+from format_rounds import americano, encounter, fixed_pairs, format_kind, king_next, king_places, minimum_rounds, teams_of
 
 
 class LiveRounds:
@@ -77,8 +78,8 @@ class LiveRounds:
     def _live_event(self, c, eid):
         from core import RuleError
         event = self._event(c, eid)
-        if not any(k in (event.get("format") or "").casefold() for k in ("americano","mexicano","американо","мексикано")):
-            raise RuleError("Запись раундов доступна для Americano / Mexicano.")
+        if not format_kind(event):
+            raise RuleError("Этот формат не поддерживает запись раундов.")
         if event["status"] not in ("published", "closed", "completed"):
             raise RuleError("Для этого турнира нельзя вести раунды.")
         return event
@@ -97,8 +98,10 @@ class LiveRounds:
                         games[player] = games.get(player,0)+1
         revision = state[0] if state else 0
         finalized = state[1] if state else None
+        kind = format_kind(self._event(c, eid))
+        places = king_places(rounds[-1]["matches"]) if kind == "king" and rounds else point_places(points)
         return dict(revision=revision,finalized_revision=finalized,finalized=finalized is not None,
-                    dirty=revision != finalized,guests=guests,rounds=rounds,points=points,games=games,places=point_places(points),participant_count=len(points))
+                    dirty=revision != finalized,guests=guests,rounds=rounds,points=points,games=games,places=places,participant_count=len(points))
 
     def live_rounds(self, eid):
         with self.db() as c:
@@ -178,6 +181,34 @@ class LiveRounds:
         return [dict(a=[a,c],b=[b,d],score_a=None,score_b=None)
                 for a,b,c,d in (ranked[i:i+4] for i in range(0,len(ranked),4))]
 
+    def live_format_proposal(self, eid, expected_revision, courts=0):
+        from core import RuleError
+        with self.db() as c:
+            state = self._live_edit(c, eid, expected_revision)
+            e = self._event(c, eid)
+            kind = format_kind(e)
+            if kind not in ("americano", "fixed", "king") or e["status"] not in ("published", "closed"):
+                raise RuleError("Автораспределение доступно только для активного турнира.")
+            registered = self._live_confirmed(c, eid)
+            guests = {f"g:{r[0]}":r[1] for r in c.execute(
+                "SELECT id,rating FROM live_round_guests WHERE event_id=? AND signed_up=1", (eid,))}
+        ratings = {f"p:{uid}": self.rating_profile(uid)["rating"] for uid in registered}
+        ratings.update(guests)
+        count = len(ratings)
+        if not 4 <= count <= 24 or count % 4 or courts and count != 4*courts:
+            raise RuleError("Для автораспределения нужно ровно по четыре записанных игрока на корт (4–24).")
+        if kind == "americano":
+            return americano(ratings, state["rounds"], ratings)
+        if not state["rounds"]:
+            raise RuleError("Сначала назначьте пары вручную, введите счёт и сохраните первый раунд.")
+        first = state["rounds"][0]["matches"]
+        if set(ratings) != {ref for m in first for side in ("a","b") for ref in m[side]}:
+            raise RuleError("Состав отличается от первого раунда. Проверьте записи или внесите сыгранный раунд вручную.")
+        matches = fixed_pairs(state["rounds"]) if kind == "fixed" else king_next(state["rounds"][-1]["matches"])
+        if not matches:
+            raise RuleError("Нет нового раунда без повторных встреч. Завершите турнир или проверьте прошлые раунды.")
+        return matches
+
     def _live_confirmed(self,c,eid):
         return {r[0] for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status='confirmed'",(eid,))}
 
@@ -222,6 +253,19 @@ class LiveRounds:
                 for saved in data["rounds"][round_no-1]["matches"]:
                     allowed.update(saved["a"] + saved["b"])
             normalized = self._live_validate_matches(matches,allowed)
+            kind = format_kind(self._event(c, eid))
+            if kind == "match" and (round_no != 1 or len(normalized) != 1 or
+                    sorted((normalized[0]["score_a"], normalized[0]["score_b"])) not in ([0,2], [1,2])):
+                raise RuleError("Для одиночного матча нужен один корт и итог по сетам: 2:0, 2:1, 0:2 или 1:2.")
+            if kind in ("fixed", "king"):
+                if kind == "king" and any(m["score_a"] == m["score_b"] for m in normalized):
+                    raise RuleError("На каждом корте должен быть победитель. При равном счёте сыграйте решающее очко.")
+                other_rounds = [rd for rd in data["rounds"] if rd["round_no"] != round_no]
+                for rd in other_rounds:
+                    if teams_of(normalized) != teams_of(rd["matches"]):
+                        raise RuleError("Пары этого турнира закреплены. В следующих раундах меняются только соперники.")
+                    if kind == "fixed" and {encounter(m) for m in normalized} & {encounter(m) for m in rd["matches"]}:
+                        raise RuleError("Эти пары уже встречались. Для кругового турнира выберите другого соперника.")
             c.execute("""INSERT INTO live_tournament_rounds VALUES(?,?,?)
               ON CONFLICT(event_id,round_no) DO UPDATE SET matches=excluded.matches""",(eid,round_no,json.dumps(normalized)))
             self.audit(c,actor,"live_round_saved",[eid,round_no])
@@ -231,8 +275,9 @@ class LiveRounds:
         from core import RuleError
         with self.db() as c:
             data = self._live_edit(c,eid,expected_revision)
-            if len(data["rounds"]) < 5:
-                raise RuleError("Сначала сохраните пять сыгранных раундов.")
+            minimum = minimum_rounds(self._event(c, eid))
+            if len(data["rounds"]) < minimum:
+                raise RuleError(f"Для завершения нужно сыгранных раундов: минимум {minimum}.")
             if data["finalized_revision"] == data["revision"]:
                 return data
             current = self._live_confirmed(c,eid)

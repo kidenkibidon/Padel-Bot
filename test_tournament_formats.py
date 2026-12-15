@@ -1,0 +1,114 @@
+import unittest
+from itertools import combinations
+
+from core import RuleError
+from format_rounds import americano, encounter, fixed_pairs, king_next, king_places, pair, teams_of
+import test_bot
+
+
+def scored(a,b,x=12,y=9):
+    return dict(a=list(a), b=list(b), score_a=x, score_b=y)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_americano_full_cycle_without_repeated_partners(self):
+        for size in (4,8,12,16,20,24):
+            refs = [f"p:{i}" for i in range(size)]
+            cycles = []
+            seen = set()
+            for i in range(size-1):
+                ms = americano(refs,cycles,{r:3 for r in refs})
+                self.assertEqual(len(ms),size//4)
+                self.assertCountEqual([p for m in ms for side in ("a","b") for p in m[side]],refs)
+                partners = teams_of(ms)
+                self.assertFalse(partners & seen)
+                seen |= partners
+                cycles.append(dict(matches=ms))
+            self.assertEqual(seen,{pair(x) for x in combinations(refs,2)})
+
+    def test_fixed_keeps_teams_and_every_team_meets_once(self):
+        for courts in range(1,7):
+            refs = [f"p:{i}" for i in range(courts*4)]
+            first = [scored(refs[i:i+2],refs[i+2:i+4]) for i in range(0,len(refs),4)]
+            timeline = [dict(matches=first)]
+            teams, seen = teams_of(first), {encounter(m) for m in first}
+            for _ in range(courts*2-2):
+                ms = fixed_pairs(timeline)
+                self.assertEqual(teams_of(ms),teams)
+                self.assertFalse({encounter(m) for m in ms} & seen)
+                timeline.append(dict(matches=ms))
+                seen.update(encounter(m) for m in ms)
+            self.assertIsNone(fixed_pairs(timeline))
+            self.assertEqual(len(seen),len(list(combinations(teams,2))))
+
+    def test_king_keeps_top_winner_and_bottom_loser(self):
+        one = scored(["A","B"],["C","D"],5,10)
+        two = scored(["E","F"],["G","H"],1,0)
+        three = scored(["I","J"],["K","L"],1,0)
+        next_ = king_next([one,two,three])
+        self.assertEqual([(x["a"],x["b"]) for x in next_],
+                         [(["C","D"],["E","F"]),(["A","B"],["I","J"]),(["G","H"],["K","L"])])
+        self.assertEqual(king_places([one,two,three])["C"],1)
+        self.assertEqual(king_places([one,two,three])["E"],3)
+
+
+class FormatFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.t = test_bot.DomainTests()
+        self.t.setUp()
+        self.s = self.t.s
+
+    def tearDown(self):
+        self.t.tearDown()
+
+    def event(self, format_):
+        eid = self.s.save_event(999,dict(self.t.data,format=format_))
+        self.s.publish(999,eid)
+        for uid in (1,2,3,4):
+            self.s.join(eid,uid,"go")
+        return eid
+
+    def test_americano_proposal_through_private_admin(self):
+        e=self.event("Americano")
+        self.t.repeat_click(f"lr_open:{e}:1")
+        self.t.repeat_click(self.t.repeat_buttons()["Предложить пары"])
+        self.t.repeat_click(self.t.repeat_buttons()["Корт 1: счёт"])
+        self.t.repeat_text("12:9")
+        self.t.repeat_click(self.t.repeat_buttons()["Проверить раунд"])
+        self.t.repeat_click(self.t.repeat_buttons()["Сохранить и дальше"])
+        self.t.repeat_click(self.t.repeat_buttons()["Предложить пары"])
+        self.assertFalse(teams_of(self.s.session(999)["matches"]) &
+                         teams_of(self.s.live_rounds(e)["rounds"][0]["matches"]))
+
+    def test_fixed_prevents_partner_changes_and_repeat_matches(self):
+        e=self.event("Парные")
+        m=scored(["p:1","p:2"],["p:3","p:4"])
+        with self.assertRaisesRegex(RuleError,"первый раунд"):
+            self.s.live_format_proposal(e,0)
+        self.s.live_save_round(999,e,1,[m],0)
+        with self.assertRaisesRegex(RuleError,"закреплены"):
+            self.s.live_save_round(999,e,2,[scored(["p:1","p:3"],["p:2","p:4"])],1)
+        with self.assertRaisesRegex(RuleError,"уже встречались"):
+            self.s.live_save_round(999,e,2,[m],1)
+        self.s.live_finalize(999,e,1)
+        self.assertEqual(self.s.results(e),{1:1,2:1,3:3,4:3})
+
+    def test_king_rejects_ties_and_finalizes_top_court(self):
+        e=self.event("Король корта")
+        m=scored(["p:1","p:2"],["p:3","p:4"],1,1)
+        with self.assertRaisesRegex(RuleError,"победитель"):
+            self.s.live_save_round(999,e,1,[m],0)
+        self.s.live_save_round(999,e,1,[dict(m,score_a=21,score_b=1)],0)
+        self.s.live_save_round(999,e,2,[dict(m,score_a=0,score_b=1)],1)
+        self.s.live_finalize(999,e,2)
+        self.assertEqual(self.s.results(e),{1:2,2:2,3:1,4:1})
+        self.assertGreater(self.s.rating_profile(3)["last_delta"],0)
+
+    def test_match_accepts_set_result_not_rally_score(self):
+        e=self.event("Матчи")
+        m=scored(["p:1","p:2"],["p:3","p:4"])
+        with self.assertRaisesRegex(RuleError,"по сетам"):
+            self.s.live_save_round(999,e,1,[m],0)
+        self.s.live_save_round(999,e,1,[dict(m,score_a=1,score_b=2)],0)
+        self.s.live_finalize(999,e,1)
+        self.assertEqual(self.s.results(e),{1:3,2:3,3:1,4:1})

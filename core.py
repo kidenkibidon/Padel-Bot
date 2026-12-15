@@ -7,6 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from contextlib import contextmanager, nullcontext
+from format_rounds import format_kind
 from scoring import changes_v1, changes_v2, changes_v3, changes_v4, validate_scores
 
 AED = "AED"
@@ -474,6 +475,9 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 if old["status"] != "draft":
                     if is_training(old) != is_training(data):
                         raise RuleError("Нельзя менять рейтинговый режим после публикации. Создайте новое событие.")
+                    if format_kind(old) != format_kind(data) and c.execute(
+                            "SELECT 1 FROM live_tournament_rounds WHERE event_id=? LIMIT 1", (eid,)).fetchone():
+                        raise RuleError("Нельзя менять формат после записи первого раунда.")
                     self.validate(data)
                 if (data.get("capacity") or 0) < occupied + self._guest_count(c, eid):
                     raise RuleError("Новый лимит меньше числа занятых и зарезервированных мест.")
