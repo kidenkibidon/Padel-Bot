@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from core import RuleError, Store, level_for_rating
-from bot import App, APIError
+from bot import App, APIError, FIELDS
 
 
 class FakeAPI:
@@ -378,12 +378,12 @@ class DomainTests(unittest.TestCase):
 
     def test_all_steps_skip_to_incomplete_draft_and_publish_guard(self):
         self.app.admin_callback(999, ["new"])
-        for _ in range(12):
+        for _ in FIELDS:
             self.wiz("skip")
         self.assertIsNone(self.s.session(999))
         event = self.s.events()[0]  # Undated draft sorts first.
         self.assertEqual(event["status"], "draft")
-        self.assertEqual(json.loads(event["data"]), {})
+        self.assertEqual(json.loads(event["data"]), {"currency": "AED"})
         text = self.app.card_text(event)
         for unwanted in ("💰", "Включено", "Открыть карту", "1970", "*", "None"):
             self.assertNotIn(unwanted, text)
@@ -391,7 +391,8 @@ class DomainTests(unittest.TestCase):
             self.s.publish(999, event["id"])
 
     def test_multiselect_toggle_and_stale_buttons(self):
-        self.app.wizard_prompt(999, {"kind": "wizard", "index": 10, "data": dict(self.data, levels=[])})
+        levels_index = next(i for i, (key, _) in enumerate(FIELDS) if key == "levels")
+        self.app.wizard_prompt(999, {"kind": "wizard", "index": levels_index, "data": dict(self.data, levels=[])})
         old = self.s.session(999)["token"]
         self.wiz("level", 0)
         self.assertEqual(self.s.session(999)["token"], old)
@@ -399,12 +400,12 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.session(999)["data"]["levels"], ["D", "C"])
         self.wiz("level", 0)
         self.wiz("done")
-        self.assertEqual(self.s.session(999)["index"], 11)
+        self.assertEqual(self.s.session(999)["index"], levels_index + 1)
         with self.assertRaises(RuleError):
             self.app.wizard_callback(999, ["wiz", old, "level", "1"])
         self.assertEqual(self.s.session(999)["data"]["levels"], ["C"])
         self.wiz("back")
-        self.assertEqual(self.s.session(999)["index"], 10)
+        self.assertEqual(self.s.session(999)["index"], levels_index)
 
     def test_draft_autosave_restart_cancel_trash_restore_delete(self):
         self.app.admin_callback(999, ["new"])
@@ -855,11 +856,12 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.user(1)["level"], "C")
 
     def test_included_buttons_and_presets(self):
-        self.app.wizard_prompt(999, {"kind": "wizard", "index": 9, "data": {}})
-        self.wiz("included", 0)
-        self.wiz("included", 2)
-        self.wiz("done")
-        self.assertEqual(self.s.session(999)["data"]["included"], "Вода, Мячи")
+        self.app.wizard_prompt(999, {"kind": "wizard", "index": next(i for i, (key, _) in enumerate(FIELDS) if key == "included"), "data": {}})
+        self.assertEqual(set(self.repeat_buttons()), {"Вода", "Мячи", "Снеки", "Фрукты", "Готово", "Пропустить", "Назад", "Сохранить и выйти"})
+        self.repeat_click(self.repeat_buttons()["Снеки"])
+        self.repeat_click(self.repeat_buttons()["Фрукты"])
+        self.repeat_click(self.repeat_buttons()["Готово"])
+        self.assertEqual(self.s.session(999)["data"]["included"], "Снеки, Фрукты")
         self.wiz("back")
         self.wiz("skip")
         self.assertNotIn("included", self.s.session(999)["data"])
@@ -867,6 +869,42 @@ class DomainTests(unittest.TestCase):
         self.app.wizard_prompt(999, {"kind": "wizard", "index": 5, "data": {}})
         self.wiz("value", 2)
         self.assertEqual(self.s.session(999)["data"]["capacity"], 12)
+
+    def test_price_evaluated_in_aed_and_walks_directly_to_included(self):
+        index = next(i for i, (key, _) in enumerate(FIELDS) if key == "price")
+        self.app.wizard_prompt(999, {"kind": "wizard", "index": index, "data": {}})
+        self.assertIn("AED", self.api.calls[-1][1]["text"])
+        self.repeat_click(self.repeat_buttons()["150"])
+        self.assertIn("Фрукты", self.repeat_buttons())
+        self.assertEqual(self.s.session(999)["data"]["price"], 15000)
+        self.assertEqual(self.s.session(999)["data"]["currency"], "AED")
+        self.repeat_click(self.repeat_buttons()["Назад"])
+        self.assertIn("150", self.repeat_buttons())
+        self.repeat_click(self.repeat_buttons()["Пропустить"])
+        self.assertIn("Снеки", self.repeat_buttons())
+        self.assertNotIn("price", self.s.session(999)["data"])
+
+    def test_legacy_draft_resumes_after_price_without_reusing_stale_buttons(self):
+        data = dict(self.data, currency="USD", included="Вода")
+        eid = self.s.save_event(999, data)
+        self.s.setting(f"draft_step:{eid}", 9)
+        self.s.session(999, {"kind": "wizard", "index": 9, "eid": eid, "token": "old", "data": data})
+        self.repeat_click("wiz:old:included:1")  # used to mean juice, not balls
+        self.assertEqual(self.s.event(eid)["included"], "Вода")
+        self.assertIn("✅ Вода", self.repeat_buttons())
+        self.assertNotIn("Соки", self.repeat_buttons())
+        self.assertEqual(self.s.event(eid)["currency"], "AED")
+        self.app.pause_wizard(999)
+        self.repeat_click(f"edit:{eid}")
+        self.assertIn("Фрукты", self.repeat_buttons())
+
+    def test_direct_publication_uses_aed_without_a_currency_step(self):
+        data = dict(self.data)
+        del data["currency"]
+        eid = self.s.save_event(999, data)
+        self.s.publish(999, eid)
+        self.assertEqual(self.s.event(eid)["currency"], "AED")
+        self.assertIn("150.00 AED", self.app.card_text(self.s.event(eid)))
 
     def test_unauthorized_wizard_cannot_mutate(self):
         self.app.admin_callback(999, ["new"])
@@ -1260,7 +1298,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.rating_profile(3)["level"], "C-")
 
     def test_old_level_wizard_index_cannot_select_new_category(self):
-        self.app.wizard_prompt(999, {"kind":"wizard","index":10,"data":dict(self.data,levels=[])})
+        self.app.wizard_prompt(999, {"kind":"wizard","index":next(i for i, (key, _) in enumerate(FIELDS) if key == "levels"),"data":dict(self.data,levels=[])})
         session = self.s.session(999)
         session["level_catalog"] = "v2"
         self.s.session(999, session)

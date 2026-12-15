@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from scoring import validate_scores
 from round_admin import LiveRoundUI
-from core import LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
+from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
 
 LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
@@ -31,6 +31,7 @@ STATUSES = {"draft": "Черновик", "published": "Запись открыт
             "completed": "Завершён", "cancelled": "Отменён", "trash": "Корзина"}
 FORMATS = ["Americano", "Mexicano", "Тренировка", "Матчи", "Парные", "Король корта"]
 DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
+INCLUDED_OPTIONS = ("Вода", "Мячи", "Снеки", "Фрукты")
 FIELDS = [
     ("photo", "Пришлите одну фотографию корта. Для черновика можно отправить «-»."),
     ("court", "Название корта (до 120 символов):"),
@@ -39,8 +40,7 @@ FIELDS = [
     ("duration", "Продолжительность в минутах, например 90:"),
     ("capacity", "Максимум игроков: 4 / 8 / 12 / 16 / 20 / 24"),
     ("location", "Пришлите pin локации Telegram или https-ссылку на карту:"),
-    ("price", "Стоимость с человека, например 150 или 150.50:"),
-    ("currency", "Валюта — три буквы, например AED:"),
+    ("price", "Стоимость с человека в AED, например 150 или 150.50:"),
     ("included", "Что включено (до 250 символов):"),
     ("levels", "Допустимые уровни через запятую или «-» для всех:"),
     ("close_at", "Окончание записи: ДД.ММ.ГГГГ ЧЧ:ММ. «-» — до начала игры."),
@@ -643,12 +643,31 @@ class App(LiveRoundUI):
         session["index"] += 1
         self.results_prompt(uid, session)
 
+    @staticmethod
+    def legacy_wizard_index(index):
+        # The old currency step (index 8) now resumes at Included.
+        return min(len(FIELDS) - 1, index - 1 if index > 8 else index)
+
+    def upgrade_wizard(self, session):
+        if session.get("wizard_version") != 2:
+            if session.get("token"):
+                session["index"] = self.legacy_wizard_index(session["index"])
+            session["wizard_version"] = 2
+        eid = session.get("eid")
+        if eid is None or self.s.event(eid)["status"] == "draft":
+            session["data"]["currency"] = AED
+
+    @staticmethod
+    def included_items(data):
+        return [part.strip() for part in (data.get("included") or "").split(",") if part.strip()]
+
     def persist_wizard(self, uid, session):
+        self.upgrade_wizard(session)
         # New drafts live in events; edits of published cards are staged in durable sessions.
         eid = session.get("eid")
         if eid is None or self.s.event(eid)["status"] == "draft":
             session["eid"] = self.s.save_event(uid, session["data"], eid)
-            self.s.setting(f"draft_step:{session['eid']}", session["index"])
+            self.s.setting(f"draft_field:{session['eid']}", FIELDS[min(session["index"], len(FIELDS) - 1)][0])
         self.s.session(uid, session)
 
     def pause_wizard(self, uid):
@@ -663,6 +682,7 @@ class App(LiveRoundUI):
 
     def wizard_prompt(self, uid, session, preserve_token=False):
         import secrets
+        self.upgrade_wizard(session)
         index = session["index"]
         if index >= len(FIELDS):
             try:
@@ -674,6 +694,8 @@ class App(LiveRoundUI):
             return
         key, prompt = FIELDS[index]
         prompt = prompt.replace(" Для черновика можно отправить «-».", "")
+        if key == "price" and session["data"].get("currency", AED) != AED:
+            prompt = f"Стоимость с человека в {esc(session['data']['currency'])} (валюта существующего турнира):"
         if key == "levels":
             prompt = "Отметьте допустимые уровни. Повторное нажатие снимает отметку. Затем нажмите «Готово»."
         if key == "close_at":
@@ -687,13 +709,13 @@ class App(LiveRoundUI):
             rows = [[(("✅ " if level in selected else "") + level, f"wiz:{token}:level:{i}")]
                     for i, level in enumerate(self.levels)]
         elif key == "included":
-            selected = session.get("included_choices", [])
+            selected = self.included_items(session["data"])
             rows = [[(("✅ " if value in selected else "") + value, f"wiz:{token}:included:{i}")]
-                    for i, value in enumerate(("Вода", "Соки", "Мячи", "Аренда ракетки"))]
+                    for i, value in enumerate(INCLUDED_OPTIONS)]
         else:
             options = {"format": FORMATS,
                        "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
-                       "price": [100, 150, 200], "currency": ["AED", "USD", "EUR"]}.get(key, [])
+                       "price": [100, 150, 200]}.get(key, [])
             rows = [[(str(value), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
         if key in ("levels", "included") or key in session["data"]:
             rows.append([("Готово", f"wiz:{token}:done")])
@@ -724,6 +746,9 @@ class App(LiveRoundUI):
         session = self.s.session(uid)
         if not session or session.get("kind") != "wizard" or session.get("token") != parts[1]:
             raise RuleError("Эта кнопка устарела. Используйте последнее сообщение мастера.")
+        if session.get("wizard_version") != 2:
+            self.wizard_prompt(uid, session)
+            return
         key = FIELDS[session["index"]][0]
         action = parts[2]
         if action == "cancel":
@@ -735,27 +760,24 @@ class App(LiveRoundUI):
         elif action in ("level", "included"):
             if action == "level" and session.get("level_catalog") != "v3":
                 raise RuleError("Список уровней обновлён. Откройте черновик в админке заново.")
-            options = self.levels if action == "level" else ["Вода", "Соки", "Мячи", "Аренда ракетки"]
+            options = self.levels if action == "level" else INCLUDED_OPTIONS
             if key != ("levels" if action == "level" else "included"):
                 raise RuleError("Кнопка не относится к текущему шагу.")
             value = options[int(parts[3])]
-            field = "levels" if action == "level" else "included_choices"
-            selected = list((session["data"] if action == "level" else session).get(field) or [])
+            selected = (list(session["data"].get("levels") or []) if action == "level"
+                        else self.included_items(session["data"]))
             selected.remove(value) if value in selected else selected.append(value)
             if action == "level":
                 session["data"]["levels"] = [v for v in self.levels if v in selected]
             else:
-                session[field] = selected
                 session["data"]["included"] = ", ".join(selected)
         else:
             if action == "skip":
                 session["data"].pop(key, None)
-                if key == "included":
-                    session.pop("included_choices", None)
             elif action == "value":
                 options = {"format": FORMATS,
                            "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
-                           "price": [100, 150, 200], "currency": ["AED", "USD", "EUR"]}[key]
+                           "price": [100, 150, 200]}[key]
                 session["data"][key] = self.parse_field(key, {"text": str(options[int(parts[3])])}, session["data"])
             elif action == "done":
                 if key == "levels":
@@ -770,6 +792,7 @@ class App(LiveRoundUI):
         self.wizard_prompt(uid, session, preserve_token=action in ("level", "included"))
 
     def repeat_prompt(self, uid, session):
+        session["data"]["currency"] = AED
         token = secrets.token_hex(4)
         session["token"] = token
         prefix = f"rep:{token}"
@@ -850,6 +873,9 @@ class App(LiveRoundUI):
             return
         if action in ("publish", "save") and step == "preview":
             data = session["data"]
+            if data.get("currency") != AED:
+                self.repeat_prompt(uid, session)
+                return
             if action == "publish":
                 if data["close_at"] <= self.s.clock():
                     raise RuleError("Время закрытия записи уже прошло. Выберите новую дату / время.")
@@ -933,10 +959,6 @@ class App(LiveRoundUI):
         if key == "location":
             if not text.startswith("https://") or len(text) > 250 or any(x.isspace() for x in text):
                 raise RuleError("Нужна https-ссылка без пробелов или pin локации.")
-        elif key == "currency":
-            text = text.upper()
-            if len(text) != 3 or not text.isascii() or not text.isalpha():
-                raise RuleError("Например AED.")
         elif key == "levels":
             if text == "-":
                 return []
@@ -951,7 +973,7 @@ class App(LiveRoundUI):
     def save_wizard(self, uid, session):
         self.s.session(uid, session)
         eid = self.s.save_event(uid, session["data"], session.get("eid"))
-        self.s.setting(f"draft_step:{eid}", 0)
+        self.s.setting(f"draft_field:{eid}", FIELDS[0][0])
         self.s.session(uid, clear=True)
         self.send(uid, f"Турнир №{eid} сохранён. Проверьте предпросмотр перед публикацией.")
         self.admin_event(uid, eid)
@@ -1116,6 +1138,9 @@ class App(LiveRoundUI):
                 raise RuleError("Введите место числом или выберите кнопку.") from None
             self.record_place(uid, session, place)
         elif kind == "wizard":
+            if session.get("wizard_version") != 2:
+                self.wizard_prompt(uid, session)
+                return
             key = FIELDS[session["index"]][0]
             value = self.parse_field(key, m, session["data"])
             session["data"][key] = value
@@ -1128,7 +1153,7 @@ class App(LiveRoundUI):
             new_start = self.parse_field("start", m, {})
             data = json.loads(source["data"])
             gap = source["start"] - source["close_at"]
-            data.update(start=new_start, close_at=new_start-gap)
+            data.update(start=new_start, close_at=new_start-gap, currency=AED)
             eid = self.s.save_event(uid, data)
             self.s.session(uid, clear=True)
             self.admin_event(uid, eid)
@@ -1389,7 +1414,13 @@ class App(LiveRoundUI):
             e = self.s.event(int(p[1]))
             if e["status"] not in ("draft", "published", "closed"):
                 raise RuleError("Восстановите черновик или создайте копию турнира.")
-            self.wizard_prompt(uid, {"kind": "wizard", "index": min(11, self.s.get_setting(f"draft_step:{e['id']}", 0)) if e["status"] == "draft" else 0, "eid": e["id"], "data": json.loads(e["data"])})
+            index = 0
+            if e["status"] == "draft":
+                field = self.s.get_setting(f"draft_field:{e['id']}")
+                index = next((i for i, (key, _) in enumerate(FIELDS) if key == field),
+                             self.legacy_wizard_index(self.s.get_setting(f"draft_step:{e['id']}", 0)))
+            self.wizard_prompt(uid, {"kind": "wizard", "index": index, "eid": e["id"],
+                                     "data": json.loads(e["data"])})
         elif a == "publish":
             eid = int(p[1])
             self.ensure_group_admin()
@@ -1465,6 +1496,7 @@ class App(LiveRoundUI):
             data = json.loads(source["data"])
             data.pop("start", None)
             data.pop("close_at", None)
+            data["currency"] = AED
             eid = self.s.save_event(uid, data)
             self.send(uid, "Копия сохранена. Укажите новую дату и время; записи, очередь и оплаты не копируются.")
             self.wizard_prompt(uid, {"kind": "wizard", "index": 3, "eid": eid, "data": data})

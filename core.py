@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 from contextlib import contextmanager, nullcontext
 from scoring import changes_v1, changes_v2, validate_scores
 
+AED = "AED"
+
 
 # (letter, inclusive lower threshold, registration rating). Community scale;
 # WPPR is a reference for C grades, not a conversion for our rating.
@@ -331,10 +333,12 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             e = self._event(c, eid)
             if e["status"] != "draft":
                 raise RuleError("Турнир уже опубликован.")
-            self.validate(json.loads(e["data"]))
+            data = json.loads(e["data"])
+            data["currency"] = AED
+            self.validate(data)
             if e["start"] <= self.clock() or e["close_at"] <= self.clock():
                 raise RuleError("Укажите будущие даты турнира и закрытия записи.")
-            c.execute("UPDATE events SET status='published',dirty=1 WHERE id=?", (eid,))
+            c.execute("UPDATE events SET status='published',dirty=1,data=? WHERE id=?", (json.dumps(data), eid))
             self.audit(c, actor, "publish", eid)
 
     def results(self, eid):
