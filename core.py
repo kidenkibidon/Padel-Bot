@@ -7,13 +7,18 @@ from zoneinfo import ZoneInfo
 from contextlib import contextmanager
 
 
-LEVEL_START_RATINGS = {"D": 1.50, "D+": 2.25, "C": 2.75, "C+": 3.25,
-                       "B-": 4.00, "B": 4.50, "B+": 5.25, "A": 6.50}
-
-
-# Gaps keep the lower category until the next explicit threshold.
-LEVEL_THRESHOLDS = [(0.0, "D"), (2.0, "D+"), (2.5, "C"), (3.0, "C+"),
-                    (4.0, "B-"), (4.5, "B"), (5.0, "B+"), (6.0, "A")]
+# (letter, inclusive lower threshold, registration rating). Community scale;
+# WPPR is a reference for C grades, not a conversion for our rating.
+LEVEL_BANDS = (
+    ("D", 0.00, 1.50), ("D+", 2.00, 2.25), ("C-", 2.75, 3.00),
+    ("C", 3.25, 3.50), ("C+", 3.75, 3.85), ("B-", 4.00, 4.00),
+    ("B", 4.50, 4.50), ("B+", 5.00, 5.25), ("A-", 5.75, 5.85),
+    ("A", 6.00, 6.50), ("A+", 6.75, 7.00),
+)
+LEVEL_START_RATINGS = {name: seed for name, _, seed in LEVEL_BANDS}
+LEVEL_THRESHOLDS = [(minimum, name) for name, minimum, _ in LEVEL_BANDS]
+LEGACY_START_RATINGS = {"D": 1.50, "D+": 2.25, "C": 2.75, "C+": 3.25,
+                        "B-": 4.00, "B": 4.50, "B+": 5.25, "A": 6.50}
 
 
 def level_for_rating(value):
@@ -94,7 +99,7 @@ class Store(NotificationRules):
                 c.execute("ALTER TABLE users ADD COLUMN rating_seed REAL")
                 # Initialize genuinely old schemas only. A deploy must not re-seed
                 # players in an existing rating database or replay saved results.
-                for level, value in LEVEL_START_RATINGS.items():
+                for level, value in LEGACY_START_RATINGS.items():
                     c.execute("UPDATE users SET rating_seed=? WHERE level=? AND rating_seed IS NULL", (value, level))
 
         if self.get_setting("waitlist_algorithm") != "vacancy-no-reserve-v1":

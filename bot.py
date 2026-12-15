@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from core import LEVEL_START_RATINGS, RuleError, Store
+from core import LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store
 
 LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
@@ -507,15 +507,17 @@ class App:
 
     def rating_rules(self, chat):
         self.admin(chat)
+        seeds = "; ".join(f"{name} — {seed:.2f}" for name, _, seed in LEVEL_BANDS)
+        thresholds = "; ".join(f"{name} от {minimum:.2f}" for name, minimum, _ in LEVEL_BANDS)
         self.send(chat, "<b>Как считается рейтинг</b>\n"
-                  "Старт по уровню: D — 1.50; D+ — 2.25; C — 2.75; C+ — 3.25; B− — 4.00; B — 4.50; B+ — 5.25; A — 6.50.\n"
+                  f"Старт по уровню: {seeds}.\n"
                   "Срока действия и сезонного обнуления нет.\n"
                   "После подтверждения итогов сравнивается ваше место с местами всех соперников и их рейтингами ДО турнира.\n"
                   "Победа над сильными даёт больше, чем победа над равными. Низкое место фаворита списывает больше.\n"
                   "Изменение за один турнир ограничено ±0.20; рейтинг не опускается ниже нуля. Отдельных очков за участие нет.\n"
                   "При одинаковых местах сравнение считается ничьей. Первые 3 турнира рейтинг предварительный.\n"
                   "При исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\n"
-                  "После учтённых турниров буквенный уровень определяется текущим рейтингом автоматически: D ниже 2; D+ от 2; C от 2.5; C+ от 3; B− от 4; B от 4.5; B+ от 5; A от 6.\n"
+                  f"После учтённых турниров буквенный уровень определяется текущим рейтингом: {thresholds}.\n"
                   "В промежутках до следующего порога сохраняется нижняя категория. Это внутренняя шкала сообщества.")
 
     def results_text(self, eid, places, include_rating=True):
@@ -633,7 +635,7 @@ class App:
             prompt = "Окончание записи по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ. Пропуск — запись до начала игры."
         token = session.get("token") if preserve_token else secrets.token_hex(4)
         session["token"] = token
-        session["level_catalog"] = "v2"
+        session["level_catalog"] = "v3"
         rows = []
         if key == "levels":
             selected = session["data"].get("levels") or []
@@ -686,7 +688,7 @@ class App:
         if action == "back":
             session["index"] = max(0, session["index"] - 1)
         elif action in ("level", "included"):
-            if action == "level" and session.get("level_catalog") != "v2":
+            if action == "level" and session.get("level_catalog") != "v3":
                 raise RuleError("Список уровней обновлён. Откройте черновик в админке заново.")
             options = self.levels if action == "level" else ["Вода", "Соки", "Мячи", "Аренда ракетки"]
             if key != ("levels" if action == "level" else "included"):

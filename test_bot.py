@@ -373,8 +373,8 @@ class DomainTests(unittest.TestCase):
             parts.append(str(value))
         self.app.wizard_callback(uid, parts)
 
-    def test_exact_eight_levels(self):
-        self.assertEqual(self.app.levels, ["D", "D+", "C", "C+", "B-", "B", "B+", "A"])
+    def test_exact_eleven_levels(self):
+        self.assertEqual(self.app.levels, ["D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"])
 
     def test_all_steps_skip_to_incomplete_draft_and_publish_guard(self):
         self.app.admin_callback(999, ["new"])
@@ -395,7 +395,7 @@ class DomainTests(unittest.TestCase):
         old = self.s.session(999)["token"]
         self.wiz("level", 0)
         self.assertEqual(self.s.session(999)["token"], old)
-        self.wiz("level", 2)
+        self.wiz("level", 3)
         self.assertEqual(self.s.session(999)["data"]["levels"], ["D", "C"])
         self.wiz("level", 0)
         self.wiz("done")
@@ -960,16 +960,16 @@ class DomainTests(unittest.TestCase):
         self.s.join(self.eid, 1, "go")
         self.s.join(self.eid, 2, "go")
         self.s.change_status(999, self.eid, "completed")
-        self.assertEqual(self.s.rating_profile(1)["rating"], 2.75)
+        self.assertEqual(self.s.rating_profile(1)["rating"], 3.50)
         self.assertEqual(self.s.rating_profile(1)["rated_events"], 0)
         self.assertEqual(self.s.leaderboard(), [])
         self.s.save_results(999, self.eid, {1:1,2:2}, [1,2], {})
-        self.assertAlmostEqual(self.s.rating_profile(1)["rating"], 2.85)
-        self.assertAlmostEqual(self.s.rating_profile(2)["rating"], 2.65)
+        self.assertAlmostEqual(self.s.rating_profile(1)["rating"], 3.60)
+        self.assertAlmostEqual(self.s.rating_profile(2)["rating"], 3.40)
         self.assertEqual(self.s.rating_profile(1)["wins"], 1)
         self.assertEqual(self.s.rating_profile(1)["rank"], 1)
         self.assertEqual(self.s.rating_profile(2)["rank"], 2)
-        self.assertEqual(self.s.rating_profile(3)["rating"], 2.75)
+        self.assertEqual(self.s.rating_profile(3)["rating"], 3.50)
         self.assertIsNone(self.s.rating_profile(3)["rank"])
         self.assertEqual(self.s.rating_profile(3)["rated_events"], 0)
 
@@ -982,11 +982,11 @@ class DomainTests(unittest.TestCase):
         for uid in (1,2):
             self.s.join(second, uid, "go")
         self.s.save_results(999, second, {1:1,2:2}, [1,2], {})
-        self.assertAlmostEqual(self.s.event_rating_changes(second)[1]["before_rating"], 2.85)
+        self.assertAlmostEqual(self.s.event_rating_changes(second)[1]["before_rating"], 3.60)
         self.s.save_results(999, self.eid, {1:2,2:1}, [1,2], {1:1,2:2})
         history = self.s.event_rating_changes(second)
-        self.assertAlmostEqual(history[1]["before_rating"], 2.65)
-        expected = 2.65 + Store.rating_changes({1:2.65,2:2.85}, {1:1,2:2})[1]
+        self.assertAlmostEqual(history[1]["before_rating"], 3.40)
+        expected = 3.40 + Store.rating_changes({1:3.40,2:3.60}, {1:1,2:2})[1]
         self.assertAlmostEqual(self.s.rating_profile(1)["rating"], expected)
         self.assertEqual(self.s.rating_profile(1)["rated_events"], 2)
         self.assertEqual(self.s.rating_profile(1)["wins"], 1)
@@ -1006,8 +1006,8 @@ class DomainTests(unittest.TestCase):
             self.s.join(second, uid, "go")
         self.s.save_results(999, second, {1:1,2:2}, [1,2], {})
         self.s.save_results(999, self.eid, {1:1,2:2}, [1,2], {})
-        self.assertAlmostEqual(self.s.event_rating_changes(self.eid)[1]["before_rating"], 2.75)
-        self.assertAlmostEqual(self.s.event_rating_changes(second)[1]["before_rating"], 2.85)
+        self.assertAlmostEqual(self.s.event_rating_changes(self.eid)[1]["before_rating"], 3.50)
+        self.assertAlmostEqual(self.s.event_rating_changes(second)[1]["before_rating"], 3.60)
         self.assertEqual(self.s.rating_profile(1)["rated_events"], 2)
 
     def test_rating_ui_profiles_group_access_and_level_filter(self):
@@ -1017,12 +1017,12 @@ class DomainTests(unittest.TestCase):
         self.s.set_level(999, 2, "B")
         self.assertEqual([r["user_id"] for r in self.s.leaderboard("C")], [1,2])
         self.app.person(999, 1)
-        self.assertIn("Мой Рейтинг 🏆: 2.85", self.api.calls[-1][1]["text"])
+        self.assertIn("Мой Рейтинг 🏆: 3.60", self.api.calls[-1][1]["text"])
         self.app.callback({"id":"q", "from":{"id":1,"first_name":"Player"}, "data":"ranking:all:0",
                            "message":{"chat":{"id":-123,"type":"supergroup"}}})
         self.assertEqual(self.api.calls[-1][0], "answerCallbackQuery")
         self.assertTrue(self.api.calls[-1][1]["show_alert"])
-        self.assertIn("2.85", self.api.calls[-1][1]["text"])
+        self.assertIn("3.60", self.api.calls[-1][1]["text"])
         with self.assertRaises(RuleError):
             self.app.callback({"id":"q", "from":{"id":1}, "data":"ranking:all:0",
                                "message":{"chat":{"id":-999,"type":"supergroup"}}})
@@ -1044,17 +1044,18 @@ class DomainTests(unittest.TestCase):
         self.assertEqual({uid:restored.rating_profile(uid) for uid in (1,2)}, profiles)
 
     def test_level_start_midpoints_and_registration_cannot_reset_seed(self):
-        mapping = {"D":1.5,"D+":2.25,"C":2.75,"C+":3.25,"B-":4.00,"B":4.50,"B+":5.25,"A":6.5}
+        mapping = {"D":1.5,"D+":2.25,"C-":3.00,"C":3.50,"C+":3.85,"B-":4.00,"B":4.50,"B+":5.25,"A-":5.85,"A":6.50,"A+":7.00}
         for uid,(level,value) in enumerate(mapping.items(), start=101):
             self.s.touch_user({"id":uid,"first_name":level}, True)
             self.s.register(uid, "", level)
             self.assertEqual(self.s.rating_profile(uid)["rating"], value)
             self.assertEqual(self.s.user(uid)["rating_seed"], value)
+            self.assertEqual(level_for_rating(value), level)
             self.s.register(uid, "", "A")
             self.assertEqual(self.s.user(uid)["level"], level)
             self.assertEqual(self.s.rating_profile(uid)["rating"], value)
         with self.assertRaises(RuleError):
-            self.s.register(101, "", "C-")
+            self.s.register(101, "", "C--")
 
     def test_level_seeds_used_for_opponent_adjusted_first_tournament(self):
         self.s.set_level(999, 1, "D")
@@ -1087,8 +1088,8 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(migrated.user(1)["level"], "C-")
         migrated.set_level(999, 1, "C")
         self.assertFalse(migrated.rating_profile(1)["seed_pending"])
-        self.assertEqual(migrated.rating_profile(1)["rating"], 2.75)
-        self.assertEqual(Store(self.path, lambda: self.now).user(1)["rating_seed"], 2.75)
+        self.assertEqual(migrated.rating_profile(1)["rating"], 3.50)
+        self.assertEqual(Store(self.path, lambda: self.now).user(1)["rating_seed"], 3.50)
 
     def test_old_registration_level_buttons_rejected_instead_of_reinterpreted(self):
         uid = 101
@@ -1102,9 +1103,51 @@ class DomainTests(unittest.TestCase):
         q["data"]="level_v2:C"
         self.app.callback(q)
         self.assertEqual(self.s.user(uid)["level"], "C")
-        self.assertEqual(self.s.rating_profile(uid)["rating"], 2.75)
+        self.assertEqual(self.s.rating_profile(uid)["rating"], 3.50)
         with self.assertRaises(RuleError):
             self.app.admin_callback(999, ["setlevel","101","2"])
+
+    def test_new_bands_keep_old_scores_and_results_on_startup(self):
+        with self.s.db() as c:
+            c.execute("UPDATE users SET rating_seed=2.75 WHERE id IN (1,2)")
+        for uid in (1,2):
+            self.s.join(self.eid, uid, "go")
+        self.s.save_results(999, self.eid, {1:1,2:2}, [1,2], {})
+        def snapshot(store):
+            with store.db() as c:
+                return {name:[tuple(row) for row in c.execute(f"SELECT * FROM {name} ORDER BY 1,2")]
+                        for name in ("users", "event_results", "player_ratings", "rating_history")}
+        original = snapshot(self.s)
+        for _ in range(2):
+            restarted = Store(self.path, lambda: self.now)
+            self.assertEqual(snapshot(restarted), original)
+            self.assertEqual(restarted.rating_profile(1)["rating"], 2.85)
+            self.assertEqual(restarted.rating_profile(1)["level"], "C-")
+            self.assertEqual(restarted.user(1)["declared_level"], "C")
+
+    def test_c_minus_registration_and_tournament_filter(self):
+        uid = 101
+        self.s.touch_user({"id":uid, "first_name":"Player"}, True)
+        self.app.start_registration(uid)
+        buttons = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertIn("level_v2:C-", [b["callback_data"] for row in buttons for b in row])
+        self.app.callback({"id":"q","from":{"id":uid},"data":"level_v2:C-",
+                           "message":{"chat":{"id":uid,"type":"private"}}})
+        self.assertEqual(self.s.rating_profile(uid)["rating"], 3.0)
+        eid = self.s.save_event(999, dict(self.data, levels=["C-"]))
+        self.s.publish(999, eid)
+        self.assertEqual(self.s.join(eid, uid, "go"), "confirmed")
+        self.s.set_level(999, 3, "C-")
+        self.assertEqual(self.s.rating_profile(3)["level"], "C-")
+
+    def test_old_level_wizard_index_cannot_select_new_category(self):
+        self.app.wizard_prompt(999, {"kind":"wizard","index":10,"data":dict(self.data,levels=[])})
+        session = self.s.session(999)
+        session["level_catalog"] = "v2"
+        self.s.session(999, session)
+        with self.assertRaisesRegex(RuleError, "Список уровней обновлён"):
+            self.wiz("level", 2)
+        self.assertEqual(self.s.session(999)["data"]["levels"], [])
 
     def test_old_database_schema_migrates_once_with_level_seed(self):
         path = Path(self.tmp.name)/"old.sqlite3"
@@ -1134,10 +1177,11 @@ class DomainTests(unittest.TestCase):
         self.assertEqual([restarted.user(uid)["rating_seed"] for uid in (1,2,3)], [4.0,4.5,4.25])
 
     def test_letter_thresholds_gaps_and_display_rounding(self):
-        cases = [(0,"D"),(1.99,"D"),(2.0,"D+"),(2.49,"D+"),(2.5,"C"),
-                 (2.99,"C"),(3.0,"C+"),(3.5,"C+"),(3.99,"C+"),(4.0,"B-"),
-                 (4.49,"B-"),(4.5,"B"),(4.99,"B"),(5.0,"B+"),(5.5,"B+"),
-                 (5.99,"B+"),(6.0,"A"),(8.0,"A"),(2.499,"C")]
+        cases = [(0,"D"),(1.99,"D"),(2.0,"D+"),(2.74,"D+"),(2.75,"C-"),
+                 (3.24,"C-"),(3.25,"C"),(3.74,"C"),(3.75,"C+"),(3.99,"C+"),
+                 (4.0,"B-"),(4.49,"B-"),(4.5,"B"),(4.99,"B"),
+                 (5.0,"B+"),(5.74,"B+"),(5.75,"A-"),(5.99,"A-"),
+                 (6.0,"A"),(6.74,"A"),(6.75,"A+"),(8.0,"A+"),(2.749,"C-")]
         for rating, expected in cases:
             self.assertEqual(level_for_rating(rating), expected)
 
@@ -1326,7 +1370,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(len(messages), 2)
         self.assertTrue(all(p["chat_id"] in (1,2) for p in messages))
         self.assertIn("Ваше место: 1 из 2", messages[0]["text"])
-        self.assertIn("2.75 → 2.85", messages[0]["text"])
+        self.assertIn("3.50 → 3.60", messages[0]["text"])
         self.assertIn("history:0", str(messages[0]["reply_markup"]))
         self.assertEqual(Store(self.path, lambda: self.now).due_notifications(), [])
 
@@ -1343,7 +1387,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("Итоги турнира обновлены", messages[0]["text"])
         self.assertIn("Ваше место: 2 из 2", messages[0]["text"])
-        self.assertIn("2.75 → 2.65", messages[0]["text"])
+        self.assertIn("3.50 → 3.40", messages[0]["text"])
 
     def test_queued_result_text_uses_latest_replayed_rating_history(self):
         first = self.completed_history_event(0)
@@ -1351,8 +1395,8 @@ class DomainTests(unittest.TestCase):
         queued = [n for n in self.s.due_notifications() if n["event_id"]==second and n["user_id"]==1][0]
         self.s.save_results(999, first, {1:2,2:1}, [1,2], {1:1,2:2})
         self.assertTrue(self.s.notification_valid(queued))
-        self.assertIn("2.65 →", self.s.personal_result_message(second, 1))
-        self.assertAlmostEqual(self.s.player_history(1)["rows"][0]["before_rating"], 2.65)
+        self.assertIn("3.40 →", self.s.personal_result_message(second, 1))
+        self.assertAlmostEqual(self.s.player_history(1)["rows"][0]["before_rating"], 3.40)
 
     def test_history_ui_private_only_no_payment_changes_or_disclosure(self):
         eid = self.completed_history_event()
