@@ -8,11 +8,12 @@ from core import RuleError
 
 BANNER_SIZE = (1200, 500)
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
-FIELDS = ("court", "photo", "location")
+FIELDS = ("court", "photo", "location", "payment_url")
 PROMPTS = (
     "Введите название корта.",
     "Пришлите фото как изображение. Бот сделает широкую шапку 1200 × 500, обрезав по центру.",
     "Пришлите геолокацию Telegram или ссылку на карту (https://).",
+    "Пришлите постоянную HTTPS-ссылку на оплату. Она будет предложена для новых турниров на этом корте.",
 )
 
 
@@ -63,7 +64,9 @@ class CourtCatalogUI:
     def court_card(self, uid, court):
         self.api.call("sendPhoto", chat_id=uid, photo=court["photo"])
         self.send(uid, f"<b>{html(court['name'])}</b>\n"
-                       f'<a href="{html(court["location"])}">🗺 Открыть карту</a>',
+                       f'<a href="{html(court["location"])}">🗺 Открыть карту</a>'
+                       + (f'\nСсылка на оплату: <a href="{html(court["payment_url"])}">открыть ссылку</a>'
+                          if court.get("payment_url") else ""),
                   keyboard([[("Использовать корт", f"court_use:{court['id']}")],
                             [("Редактировать корт", f"court_edit:{court['id']}")],
                             [("Назад", "courts")]]))
@@ -75,15 +78,19 @@ class CourtCatalogUI:
         index = s["index"]
         data = s["data"]
         rows = []
-        if index < 3:
+        if index < len(FIELDS):
             key = FIELDS[index]
-            text = f"<b>Заготовка корта · {index+1}/3</b>\n" + PROMPTS[index]
+            text = f"<b>Заготовка корта · {index+1}/{len(FIELDS)}</b>\n" + PROMPTS[index]
             if data.get(key):
                 rows.append([("Оставить как есть", prefix+"keep")])
+            if key == "payment_url":
+                rows.append([("Удалить ссылку" if data.get(key) else "Без ссылки", prefix+"clear_pay")])
         else:
             text = (f"<b>Проверьте заготовку</b>\n📍 {html(data['court'])}\n"
                     f'<a href="{html(data["location"])}">🗺 Открыть карту</a>\n'
                     "Фото будет использоваться как шапка турнира.")
+            text += "\nСсылка на оплату: " + (f'<a href="{html(data["payment_url"])}">открыть ссылку</a>'
+                                              if data.get("payment_url") else "не задана")
             rows.append([("Сохранить корт", prefix+"save")])
         if index:
             rows.append([("Назад", prefix+"back")])
@@ -93,7 +100,7 @@ class CourtCatalogUI:
 
     def court_message(self, uid, s, message):
         index = s["index"]
-        if index >= 3:
+        if index >= len(FIELDS):
             raise RuleError("Проверьте заготовку и нажмите «Сохранить корт» или «Назад».")
         key = FIELDS[index]
         if key == "photo":
@@ -104,7 +111,7 @@ class CourtCatalogUI:
             value = self.parse_field(key, message, s["data"])
             if key == "court":
                 value = " ".join(value.split())
-            else:
+            elif key == "location":
                 try:
                     valid = bool(urlsplit(value).hostname)
                 except ValueError:
@@ -132,14 +139,17 @@ class CourtCatalogUI:
                 self.s.session(uid, clear=True)
                 self.courts_menu(uid)
                 return
-            if choice == "save" and s["index"] == 3:
+            if choice == "save" and s["index"] == len(FIELDS):
                 self.s.save_court(uid, s["data"], s.get("id"), s.get("revision"))
                 self.s.session(uid, clear=True)
                 self.courts_menu(uid)
                 return
             if choice == "back" and s["index"]:
                 s["index"] -= 1
-            elif choice == "keep" and s["index"] < 3 and s["data"].get(FIELDS[s["index"]]):
+            elif choice == "keep" and s["index"] < len(FIELDS) and s["data"].get(FIELDS[s["index"]]):
+                s["index"] += 1
+            elif choice == "clear_pay" and s["index"] == FIELDS.index("payment_url"):
+                s["data"].pop("payment_url", None)
                 s["index"] += 1
             else:
                 raise RuleError("Кнопка не относится к этому шагу.")
@@ -151,6 +161,8 @@ class CourtCatalogUI:
             return
         self.pause_wizard(uid)
         data = (dict(court=court["name"], photo=court["photo"], location=court["location"]) if court else {})
+        if court and court.get("payment_url"):
+            data["payment_url"] = court["payment_url"]
         if action == "court_use":
             self.wizard_prompt(uid, {"kind": "wizard", "index": 2, "data": data})
         elif action in ("court_add", "court_edit"):
