@@ -78,8 +78,9 @@ def validate_payment_url(value):
 
 
 class Store(NotificationRules, OrganizerOps, LiveRounds):
-    def __init__(self, path, clock=time.time):
+    def __init__(self, path, clock=time.time, *, remote_connection=None):
         self.path, self.clock = str(path), clock
+        self.remote_connection = remote_connection
         with self.db() as c:
             c.executescript("""
             PRAGMA journal_mode=WAL;
@@ -177,15 +178,24 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     @contextmanager
     def db(self):
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        c.row_factory = sqlite3.Row
-        c.execute("PRAGMA foreign_keys=ON")
+        if self.remote_connection is None:
+            c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+            c.row_factory = sqlite3.Row
+        else:
+            c = self.remote_connection()
+        began = False
         try:
+            c.execute("PRAGMA foreign_keys=ON")
             c.execute("BEGIN IMMEDIATE")
+            began = True
             yield c
             c.commit()
         except Exception:
-            c.rollback()
+            if began:
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
             raise
         finally:
             c.close()

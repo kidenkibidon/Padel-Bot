@@ -2465,8 +2465,24 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit("Этот бот уже запущен с данной базой.") from None
-    store = Store(db_path)
-    os.chmod(db_path, 0o600)
+    remote_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
+    remote_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    if bool(remote_url) != bool(remote_token):
+        raise SystemExit("Укажите обе настройки Turso или оставьте обе пустыми.")
+    if remote_url:
+        if args.check:
+            from database_remote import _safe_url
+            _safe_url(remote_url)
+            print("Настройки Turso корректны по формату. Сеть и база не проверялись.")
+            return
+        from database_remote import connect as connect_remote
+        try:
+            store = Store(db_path, remote_connection=lambda: connect_remote(remote_url, remote_token))
+        except Exception:
+            raise SystemExit("Turso не удалось открыть; локальная база не включена автоматически.") from None
+    else:
+        store = Store(db_path)
+        os.chmod(db_path, 0o600)
     if args.check:
         print("Конфигурация и база данных готовы. Соединение с Telegram не проверялось.")
         return
@@ -2525,7 +2541,7 @@ def main():
             if time.time() - last_refresh >= 3:
                 app.refresh()
                 last_refresh = time.time()
-            if time.time() - last_backup >= 86400:
+            if not remote_url and time.time() - last_backup >= 86400:
                 folder = db_path.parent / "backups"
                 folder.mkdir(mode=0o700, exist_ok=True)
                 target = folder / (datetime.now(TZ).strftime("%Y-%m-%d") + ".sqlite3")
