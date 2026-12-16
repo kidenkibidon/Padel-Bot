@@ -572,7 +572,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             [("Черновики", "drafts"), ("Корзина", "trash")],
             [("Завершённые / результаты", "completed_events")],
             [("Копировать турнир", "copy_events")],
-            [("Участники", "users:0"), ("Задачи", "tasks")],
+            [("Участники", "users:0"), ("Сводка", "tasks")],
             [("Доступность и запросы 🎾", "avadmin:week")],
             [("Рассылка", "broadcast"), ("Закреп регистрации", "registration_post")],
             [("Настройки", "settings"), ("Как считается рейтинг", "rating_rules")],
@@ -681,8 +681,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
     def users_page(self, uid, page, eid=None, search=None):
         self.admin(uid)
         if eid is None:
-            with self.s.db() as c:
-                rows = [dict(r) for r in c.execute("SELECT * FROM users WHERE level IS NOT NULL ORDER BY id")]
+            rows = self.s.admin_player_roster()
         else:
             rows = self.s.entries(eid)
         if search:
@@ -698,7 +697,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             rows = [item[3] for item in sorted(matches, key=lambda item: item[:3])]
         pages = max(1, (len(rows)+9)//10)
         page = min(max(page, 0), pages-1)
-        checked = self.s.verified_level_ids()
+        checked = self.s.verified_level_ids() if eid is not None else set()
         buttons = [[("Найти игрока", "users_search")]] if eid is None else []
         for r in rows[page*10:(page+1)*10]:
             rid = r.get("user_id", r.get("id"))
@@ -707,13 +706,21 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 label = label[:27] + " · @" + r["username"][:24]
             elif search and r.get("nickname") and r.get("display") and r["display"] != r["nickname"]:
                 label = label[:27] + " · " + r["display"][:24]
-            if eid is not None or rid in checked:
+            if eid is None:
+                rank = f"{r['rank']}." if r["rank"] is not None else "—"
+                if not search:
+                    label = label[:24]
+                active = "🟢 " if r["upcoming"] else ""
+                mark = " ☑️" if r["verified"] else ""
+                label = f"{rank} {active}{label} · {r['rating']:.3f} {r.get('level') or '—'}{mark}"
+                action = f"person:{rid}" if search else f"person:{rid}:{page}"
+            else:
                 rating = self.s.rating_profile(rid)
                 mark = " ☑️" if rid in checked else ""
-                label = f"{label} · {rating['rating']:.3f} {rating.get('level') or '—'}{mark}"
-            if eid is not None:
-                label += " · " + ("✓ Оплачено" if r["paid"] else "Не оплачено")
-            buttons.append([(label, f"person:{rid}" if eid is None else f"participant:{eid}:{rid}")])
+                paid = "✓ Оплачено" if r["paid"] else "Не оплачено"
+                label = f"{label} · {rating['rating']:.3f} {rating.get('level') or '—'}{mark} · {paid}"
+                action = f"participant:{eid}:{rid}"
+            buttons.append([(label, action)])
         nav = []
         target = f"users_search_page:{search['token']}" if search else "users" if eid is None else f"participants:{eid}"
         if page:
@@ -732,6 +739,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             buttons.append([("Все участники", "users:0")])
         else:
             text = f"Участники · {page+1}/{pages} · всего {len(rows)}"
+            if eid is None:
+                count = sum(bool(r["upcoming"]) for r in rows)
+                text += f"\n🟢 Записаны на будущие игры: {count} · — пока без места в рейтинге."
         self.send(uid, text, kb(buttons))
 
     def withdraw_prompt(self, uid, eid, target):
@@ -748,7 +758,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.send(uid, text, kb([[("Подтвердить снятие", f"withdraw_yes:{token}"),
                                  ("Отмена", f"withdraw_no:{token}")]]))
 
-    def person(self, uid, target, eid=None):
+    def person(self, uid, target, eid=None, return_page=None):
         self.admin(uid)
         u = self.s.user(target)
         if not u:
@@ -759,8 +769,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         text += "\n" + self.rating_profile_text(target, checked=checked)
         rows = [[("Изменить уровень", f"changelevel:{target}:{eid or 0}")]]
         if u.get("level"):
+            current_level = self.s.rating_profile(target)["level"]
+            back = f":{return_page}" if return_page is not None else ""
             rows.append([("Снять подтверждение уровня" if checked else "☑️ Подтвердить уровень",
-                          f"verify_level:{target}:{u['level']}:{int(not checked)}:{eid or 0}")])
+                          f"verify_level:{target}:{current_level}:{int(not checked)}:{eid or 0}{back}")])
         group = self.s.get_setting("group_id", self.group)
         if group and checked:
             rows.append([("Тег уровня в чате · тест", f"tag_level_test:{target}")])
@@ -786,7 +798,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
                     rows += [[("Заменить игрока", f"rstart:{eid}:{target}")]]
         s = self.s.session(uid) if eid is None else None
-        if s and s.get("kind") == "users_search" and s.get("query"):
+        if return_page is not None:
+            rows.append([("К участникам", f"users:{return_page}")])
+        elif s and s.get("kind") == "users_search" and s.get("query"):
             rows.append([("К результатам поиска", f"users_search_page:{s['token']}:{s.get('page',0)}")])
         self.send(uid, text, kb(rows))
 
@@ -2017,7 +2031,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 raise RuleError("Этот поиск устарел. Нажмите «Найти игрока» заново.")
             self.users_page(uid, int(p[2]), search=search)
         elif a == "person":
-            self.person(uid, int(p[1]))
+            self.person(uid, int(p[1]), return_page=int(p[2]) if len(p)>2 else None)
         elif a == "participant":
             self.person(uid, int(p[2]), int(p[1]))
         elif a == "changelevel":
@@ -2047,7 +2061,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a == "verify_level":
             target, level, verified, eid = int(p[1]), p[2], p[3] == "1", int(p[4])
             self.s.verify_player_level(uid, target, level, verified)
-            self.person(uid, target, eid or None)
+            self.person(uid, target, eid or None, return_page=int(p[5]) if len(p)>5 else None)
         elif a == "tag_level_test":
             target = int(p[1])
             group = self.group_id()
@@ -2153,7 +2167,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 dm = c.execute("SELECT count(*) FROM users WHERE dm_error!=''").fetchone()[0]
                 offers = c.execute("SELECT count(*) FROM entries WHERE status='offered'").fetchone()[0]
                 review = c.execute("SELECT count(*) FROM entries WHERE paid=1 AND status!='confirmed'").fetchone()[0]
-            self.send(uid, f"<b>Задачи администратора</b>\nАктивных предложений: {offers}\nОплат вне состава: {review}\nИгроков с ошибками доставки: {dm}\nНе доставлено сообщений: {failed}")
+            self.send(uid, f"<b>Сводка администратора</b>\nАктивных предложений: {offers}\nОплат вне состава: {review}\nИгроков с ошибками доставки: {dm}\nНе доставлено сообщений: {failed}")
         else:
             raise RuleError("Кнопка устарела. Откройте /admin.")
 

@@ -717,6 +717,39 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 row["level"] = level_for_rating(row["rating"])
             return [row for row in rows if level is None or row["level"] == level]
 
+    def admin_player_roster(self):
+        """All registered profiles in one snapshot; retain positions from the public all-level board."""
+        with self.db() as c:
+            rows = [dict(r) for r in c.execute("""
+                WITH upcoming AS (
+                    SELECT en.user_id, count(*) AS bookings
+                    FROM entries en JOIN events e ON e.id=en.event_id
+                    WHERE en.status='confirmed' AND e.status IN ('published','closed')
+                      AND json_extract(e.data,'$.start') > ?
+                    GROUP BY en.user_id
+                )
+                SELECT u.id, u.nickname, u.full_name, u.username, u.display, u.level,
+                       COALESCE(r.rating,u.rating_seed,2.0) AS rating,
+                       COALESCE(r.rated_events,0) AS rated_events,
+                       (v.user_id IS NOT NULL) AS verified,
+                       COALESCE(upcoming.bookings,0) AS upcoming
+                FROM users u
+                LEFT JOIN player_ratings r ON r.user_id=u.id
+                LEFT JOIN player_level_checks v ON v.user_id=u.id
+                LEFT JOIN upcoming ON upcoming.user_id=u.id
+                WHERE u.level IS NOT NULL OR COALESCE(r.rated_events,0)>0
+                ORDER BY COALESCE(r.rated_events,0)>0 DESC, rating DESC, u.id
+            """, (self.clock(),))]
+        rank = 0
+        for row in rows:
+            if row["rated_events"]:
+                rank += 1
+                row["rank"] = rank
+                row["level"] = level_for_rating(row["rating"])
+            else:
+                row["rank"] = None
+        return sorted(rows, key=lambda r: r["upcoming"] == 0)
+
     def event_rating_changes(self, eid):
         with self.db() as c:
             return {r["user_id"]:dict(r) for r in c.execute("SELECT * FROM rating_history WHERE event_id=?", (eid,))}
