@@ -2419,6 +2419,11 @@ def start_health_server(miniapp=None):
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            if miniapp is not None and miniapp.handle(self, write=True):
+                return
+            self.send_error(404)
+
         def do_HEAD(self):
             if miniapp is not None and miniapp.handle(self, head=True):
                 return
