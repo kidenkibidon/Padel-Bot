@@ -2449,7 +2449,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         except APIError:
             return self._locked_reply(update, uid, tr('Не удалось проверить членство в группе. Попробуйте чуть позже.'))
         if not active_member(member):
-            return self._locked_reply(update, uid, tr('Бот доступен только участникам подключённой группы.'))
+            return self._locked_reply(update, uid, tr('Чтобы записаться на турнир, сначала вступите в Telegram-группу. Затем вернитесь в бот и нажмите «Иду» ещё раз.'))
         tag = _telegram_role.set((uid, member))
         try:
             return self._handle(update)

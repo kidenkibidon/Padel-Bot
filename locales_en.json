@@ -1,5 +1,5 @@
 {
-  "Бот доступен только участникам подключённой группы.": "This bot is available only to members of the connected group.",
+  "Чтобы записаться на турнир, сначала вступите в Telegram-группу. Затем вернитесь в бот и нажмите «Иду» ещё раз.": "To sign up for a tournament, join the Telegram group first. Then return to the bot and tap Join again.",
   "Не удалось проверить членство в группе. Попробуйте чуть позже.": "Could not verify group membership. Please try again later.",
   "Эту группу нельзя привязать.": "This group cannot be connected.",
   "Закончить игру? Новые раунды добавить нельзя, сохранённые можно исправить.": "End play? Saved rounds can still be corrected, but new rounds cannot be added.",
