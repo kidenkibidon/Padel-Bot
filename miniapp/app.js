@@ -1,8 +1,8 @@
 (() => {
   "use strict";
   const t = {
-    ru: {heads:"Матч-центр",sub:"Турниры, игроки и клубный рейтинг.",events:"Турниры",players:"Игроки",format:"Формат",allFormats:"Все форматы",allLevels:"Все",search:"Поиск по имени",level:"Уровень",rank:"Место",name:"Игрок",rating:"Рейтинг",verified:"Уровень подтверждён",emptyEvents:"Нет турниров по этому фильтру.",emptyPlayers:"Нет игроков по этому фильтру.",loading:"Подключаемся к боту…",noTelegram:"Открой Mini App в Telegram",noTelegramBody:"Для просмотра клубных данных открой приложение из бота Padel Escape.",unauthorized:"Не удалось проверить доступ",unauthorizedBody:"Закрой приложение и открой его заново из бота. Если ошибка повторится, проверь, что ты в группе Padel Escape.",problem:"Не удалось загрузить данные",problemBody:"Сервер может ещё запускаться. Попробуй снова через несколько секунд.",retry:"Повторить",openBot:"Открыть админку бота",eventStatuses:{published:"Запись открыта",closed:"Запись закрыта",complete:"Завершён",completed:"Завершён",finished:"Завершён"},locale:"ru-RU"},
-    en: {heads:"Match center",sub:"Tournaments, players and club rankings.",events:"Tournaments",players:"Players",format:"Format",allFormats:"All formats",allLevels:"All",search:"Search by name",level:"Level",rank:"Place",name:"Player",rating:"Rating",verified:"Level verified",emptyEvents:"No tournaments match this filter.",emptyPlayers:"No players match this filter.",loading:"Connecting to the bot…",noTelegram:"Open the Mini App in Telegram",noTelegramBody:"Launch it from the Padel Escape bot to see club data.",unauthorized:"Access could not be verified",unauthorizedBody:"Close the app and open it from the bot. If the problem persists, check your Padel Escape group membership.",problem:"Could not load data",problemBody:"The server may still be starting. Try again in a few seconds.",retry:"Retry",openBot:"Open bot admin",eventStatuses:{published:"Registration open",closed:"Registration closed",complete:"Completed",completed:"Completed",finished:"Completed"},locale:"en-GB"},
+    ru: {heads:"Матч-центр",sub:"Турниры, игроки и клубный рейтинг.",events:"Турниры",players:"Игроки",format:"Формат",allFormats:"Все форматы",allLevels:"Все",search:"Поиск по имени",level:"Уровень",rank:"Место",name:"Игрок",rating:"Рейтинг",verified:"Уровень подтверждён",emptyEvents:"Нет турниров по этому фильтру.",emptyPlayers:"Нет игроков по этому фильтру.",loading:"Подключаемся к боту…",noTelegram:"Открой Mini App в Telegram",noTelegramBody:"Для просмотра клубных данных открой приложение из бота Padel Escape.",unauthorized:"Не удалось проверить доступ",unauthorizedBody:"Закрой приложение и открой его заново из бота. Если ошибка повторится, проверь, что ты в группе Padel Escape.",problem:"Не удалось загрузить данные",problemBody:"Сервер может ещё запускаться. Попробуй снова через несколько секунд.",retry:"Повторить",eventStatuses:{published:"Запись открыта",closed:"Запись закрыта",complete:"Завершён",completed:"Завершён",finished:"Завершён"},locale:"ru-RU"},
+    en: {heads:"Match center",sub:"Tournaments, players and club rankings.",events:"Tournaments",players:"Players",format:"Format",allFormats:"All formats",allLevels:"All",search:"Search by name",level:"Level",rank:"Place",name:"Player",rating:"Rating",verified:"Level verified",emptyEvents:"No tournaments match this filter.",emptyPlayers:"No players match this filter.",loading:"Connecting to the bot…",noTelegram:"Open the Mini App in Telegram",noTelegramBody:"Launch it from the Padel Escape bot to see club data.",unauthorized:"Access could not be verified",unauthorizedBody:"Close the app and open it from the bot. If the problem persists, check your Padel Escape group membership.",problem:"Could not load data",problemBody:"The server may still be starting. Try again in a few seconds.",retry:"Retry",eventStatuses:{published:"Registration open",closed:"Registration closed",complete:"Completed",completed:"Completed",finished:"Completed"},locale:"en-GB"},
   };
   const formatNames = new Map([
     ["Тренировка","Training"],["Матчи","Matches"],["Парные","Fixed pairs"],
@@ -20,7 +20,6 @@
   const asList = value => Array.isArray(value) ? value.filter(x => x && typeof x === "object") : [];
   const clean = value => typeof value === "string" ? value.trim() : "";
   const norm = value => clean(value).normalize("NFKC").toLowerCase().replace(/ё/g,"е").replace(/@/g," ");
-  const botLink = "https://t.me/padel_escape_bot?start=miniadmin";
   let language = tg && clean(tg.initDataUnsafe?.user?.language_code).startsWith("en") ? "en" : "ru";
   let data = null;
   let busy = false;
@@ -149,7 +148,7 @@
       button.setAttribute("aria-expanded","true");
       const state={id:event.id,panel,button,notice,content};
       opened=state;
-      state.timer=setInterval(()=>{ if(!document.hidden && !data?.viewer?.admin) void refreshScores(state,true); },12000);
+      state.timer=setInterval(()=>{ if(!document.hidden && !data?.viewer?.admin) void refreshScores(state,true); },20000+Math.floor(Math.random()*8000));
       void refreshScores(state);
     });
     button.setAttribute("aria-controls",panel.id);
@@ -371,14 +370,6 @@
     applyLanguage();
     putOptions($("format"),[...new Set(value.formats.map(clean))],copy().allFormats,displayFormat);
     putOptions($("level"),[...new Set(asList(value.players).map(x => clean(x.level)))].sort((a,b)=>a.localeCompare(b)),copy().allLevels);
-    const organizer = $("organizer");
-    organizer.hidden = value.viewer.admin !== true;
-    if (!organizer.hidden) {
-      const link = create("a","",copy().openBot);
-      link.href = botLink;
-      if (tg && typeof tg.openTelegramLink === "function") link.addEventListener("click", e => {e.preventDefault();tg.openTelegramLink(botLink);});
-      organizer.replaceChildren(link);
-    }
     renderEvents();
     renderPlayers();
     $("notice").hidden = true;
