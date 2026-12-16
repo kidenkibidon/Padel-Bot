@@ -674,7 +674,8 @@ class DomainTests(unittest.TestCase):
         self.s.trash_draft(999, eid)
         self.app.admin_callback(999, ["delete_draft", str(eid)])
         self.assertEqual(self.s.event(eid)["status"], "trash")
-        self.app.admin_callback(999, ["delete_yes", str(eid)])
+        confirm = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        self.app.admin_callback(999, confirm.split(":"))
         with self.assertRaises(RuleError):
             self.s.event(eid)
         with self.assertRaises(RuleError):
@@ -708,6 +709,51 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.purge_trash(999, token), 2)
         self.assertEqual(self.s.event(self.eid)["status"], "published")
         self.assertEqual(self.s.trash_snapshot()[0], 0)
+
+    def test_cancelled_trash_confirmation_permissions_expiry_and_snapshot(self):
+        self.s.join(self.eid, 1, "go")
+        self.repeat_click(f"status_yes:{self.eid}:cancel_event")
+        self.assertEqual(self.s.event(self.eid)["status"], "cancelled")
+        buttons = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertIn(f"ae:{self.eid}", {b["callback_data"] for row in buttons for b in row})
+        self.app.admins.add(998)
+        self.app.admin_callback(999, ["delete_draft", str(self.eid)])
+        yes, no = (b["callback_data"].split(":") for b in
+                   self.api.calls[-1][1]["reply_markup"]["inline_keyboard"][0])
+        with self.assertRaises(RuleError):
+            self.app.admin_callback(1, yes)
+        with self.assertRaises(RuleError):
+            self.app.admin_callback(998, yes)
+        self.app.admin_callback(999, no)
+        with self.assertRaises(RuleError):
+            self.app.admin_callback(999, yes)
+        self.assertEqual(self.s.event(self.eid)["status"], "cancelled")
+        self.app.admin_callback(999, ["trash_clear"])
+        old = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")
+        self.now += 305
+        with self.assertRaises(RuleError):
+            self.app.admin_callback(999, old)
+        self.app.admin_callback(999, ["trash_clear"])
+        fresh = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")
+        self.app.admin_callback(999, fresh)
+        with self.assertRaises(RuleError):
+            self.s.event(self.eid)
+        with self.assertRaises(RuleError):
+            self.app.admin_callback(999, fresh)
+
+    def test_cancelled_trash_protects_recorded_ratings_and_group_card(self):
+        self.s.change_status(999, self.eid, "cancelled")
+        with self.s.db() as c:
+            c.execute("UPDATE events SET roster_msg=123, dirty=1 WHERE id=?", (self.eid,))
+        with self.assertRaises(RuleError):
+            self.s.trash_draft(999, self.eid, delete=True)
+        with self.s.db() as c:
+            c.execute("UPDATE events SET dirty=0 WHERE id=?", (self.eid,))
+            c.execute("INSERT INTO rating_history VALUES(?,?,?,?,?)", (self.eid, 1, 3.0, 3.02, 0.02))
+        with self.assertRaises(RuleError):
+            self.s.trash_draft(999, self.eid, delete=True)
+        with self.s.db() as c:
+            self.assertEqual(c.execute("SELECT delta FROM rating_history WHERE event_id=?", (self.eid,)).fetchone()[0], 0.02)
 
     def test_score_points_ties_via_private_telegram_entry(self):
         updated = dict(self.data, capacity=12)
