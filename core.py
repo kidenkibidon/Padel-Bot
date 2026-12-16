@@ -531,20 +531,81 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         lines.append(tr('Актуальная карточка — в разделе «Турниры».'))
         return "\n".join(lines)
 
+    @staticmethod
+    def _trash_ids(c):
+        return [r[0] for r in c.execute(
+            "SELECT id FROM events WHERE status IN ('trash','cancelled') ORDER BY id")]
+
+    @staticmethod
+    def _trash_token(ids):
+        import hashlib
+        return hashlib.sha256(json.dumps(ids).encode()).hexdigest()[:20]
+
+    def trash_snapshot(self):
+        with self.db() as c:
+            ids = self._trash_ids(c)
+            return len(ids), self._trash_token(ids)
+
+    def _purge_trashed_event(self, c, actor, eid):
+        e = self._event(c, eid)
+        if e["status"] not in ("trash", "cancelled"):
+            raise RuleError(tr('Удалять можно только турниры из корзины.'))
+        # A completed tournament and its rating ledger must never be deleted.
+        for table in ("event_results", "rating_history"):
+            if c.execute(f"SELECT 1 FROM {table} WHERE event_id=? LIMIT 1", (eid,)).fetchone():
+                raise RuleError(tr('Нельзя удалить турнир с начисленным рейтингом.'))
+        if e["status"] == "cancelled" and e["dirty"] and (e["roster_msg"] or e["photo_msg"]):
+            raise RuleError(tr('Сначала дождитесь обновления карточки отменённого турнира в группе.'))
+        # Retain recorded payment amounts in the admin audit trail, not in the
+        # visible tournament list; cancellation does not itself refund money.
+        payments = [dict(r) for r in c.execute(
+            "SELECT user_id,paid,paid_amount FROM entries WHERE event_id=? AND (paid!=0 OR paid_amount!=0)", (eid,))]
+        if payments:
+            self.audit(c, actor, "purged_event_payments", dict(event_id=eid, currency=e.get("currency"), entries=payments))
+        # Keep cancellation notices deliverable even if the event is purged
+        # before the notification worker next runs.
+        c.execute("UPDATE outbox SET event_id=NULL WHERE event_id=? AND kind='cancel' AND state='pending'", (eid,))
+        c.execute("DELETE FROM outbox WHERE event_id=?", (eid,))
+        for table in ("organizer_checks", "vacancy_notices", "vacancy_chains",
+                      "payment_timers", "live_tournament_rounds", "live_round_state",
+                      "live_round_guests", "entries"):
+            c.execute(f"DELETE FROM {table} WHERE event_id=?", (eid,))
+        for prefix in ("event_scoring", "result_notice_revision", "draft_field", "draft_step", "mexicano_settings"):
+            c.execute("DELETE FROM settings WHERE key=?", (f"{prefix}:{eid}",))
+        c.execute("DELETE FROM settings WHERE key LIKE ?", (f"miniapp_shuffle:{eid}:%",))
+        # Clear any stale admin edit session without touching other tournaments.
+        for row in c.execute("SELECT user_id,data FROM sessions").fetchall():
+            try:
+                session = json.loads(row["data"])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(session, dict) and session.get("eid") == eid:
+                c.execute("DELETE FROM sessions WHERE user_id=?", (row["user_id"],))
+        c.execute("DELETE FROM events WHERE id=?", (eid,))
+        self.audit(c, actor, "delete", eid)
+
+    def purge_trash(self, actor, expected_token):
+        with self.db() as c:
+            ids = self._trash_ids(c)
+            if expected_token != self._trash_token(ids):
+                raise RuleError(tr('Корзина изменилась. Откройте её и подтвердите удаление заново.'))
+            for eid in ids:
+                self._purge_trashed_event(c, actor, eid)
+            return len(ids)
+
     def trash_draft(self, actor, eid, restore=False, delete=False):
         with self.db() as c:
+            if delete:
+                self._purge_trashed_event(c, actor, eid)
+                return
             e = self._event(c, eid)
-            expected = "trash" if restore or delete else "draft"
+            expected = "trash" if restore else "draft"
             if e["status"] != expected:
                 raise RuleError(tr('Действие доступно только для черновика в соответствующем разделе.'))
             if c.execute("SELECT 1 FROM entries WHERE event_id=?", (eid,)).fetchone():
                 raise RuleError(tr('Нельзя удалить турнир с записями игроков.'))
-            if delete:
-                c.execute("DELETE FROM outbox WHERE event_id=?", (eid,))
-                c.execute("DELETE FROM events WHERE id=?", (eid,))
-            else:
-                c.execute("UPDATE events SET status=? WHERE id=?", ("draft" if restore else "trash", eid))
-            self.audit(c, actor, "delete" if delete else "restore" if restore else "trash", eid)
+            c.execute("UPDATE events SET status=? WHERE id=?", ("draft" if restore else "trash", eid))
+            self.audit(c, actor, "restore" if restore else "trash", eid)
 
     def publish(self, actor, eid):
         with self.db() as c:
@@ -843,7 +904,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             e = self._event(c, eid)
             if e["status"] in ("cancelled", "completed"):
                 raise RuleError(tr('Турнир уже завершён или отменён.'))
-            if e["status"] == "draft":
+            if e["status"] in ("draft", "trash"):
                 raise RuleError(tr('Сначала опубликуйте турнир.'))
             c.execute("UPDATE events SET status=?,dirty=1 WHERE id=?", (status, eid))
             kinds = "'offer'" if status == "closed" else "'offer','reminder'"

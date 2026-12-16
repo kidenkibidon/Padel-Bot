@@ -445,6 +445,8 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
 
     def event_keyboard(self, eid, event=None, group_card=False):
         event = event if event is not None else self.s.event(eid)
+        if event["status"] == "cancelled":
+            return kb([])
         keyboard = kb([[(tr('Иду'), f"go:{eid}"), (tr('Не иду'), f"no:{eid}"), (tr('Думаю'), f"queue:{eid}")],
                   [(tr('Списки игроков'), f"list:{eid}:0")]])
         if button := self.payment_button(event):
@@ -505,6 +507,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 group = self.group_id()
                 eid = e["id"]
                 keyboard = self.event_keyboard(eid, e, group_card=True)
+                if e["status"] == "cancelled" and not (e["roster_msg"] or e["photo_msg"]):
+                    with self.s.db() as c:
+                        c.execute("UPDATE events SET dirty=0 WHERE id=?", (eid,))
+                    continue
                 if not e["roster_msg"] and not e["photo_msg"] and e.get("photo"):
                     message = self.send_photo_card(group, e, keyboard)
                     with self.s.db() as c:
@@ -569,9 +575,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         for e in self.s.events():
             if mode in ("admin_events", "drafts", "trash", "copy_events", "completed_events"):
                 if ((mode == "drafts" and e["status"] == "draft") or
-                    (mode == "trash" and e["status"] == "trash") or
+                    (mode == "trash" and e["status"] in ("trash", "cancelled")) or
                     (mode == "completed_events" and e["status"] == "completed") or
-                    (mode == "copy_events" and e["status"] != "trash") or
+                    (mode == "copy_events" and e["status"] not in ("trash", "cancelled")) or
                     (mode == "admin_events" and e["status"] in ("published", "closed"))):
                     events.append(e)
                 continue
@@ -599,6 +605,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             nav.append(("→", f"eventpage:{mode}:{page+1}"))
         if nav:
             rows.append(nav)
+        if mode == "trash":
+            if events:
+                rows.append([(tr('Удалить всё'), "trash_clear")])
+            rows.append([(tr('Назад'), "admin")])
         self.send(uid, trf('Турниры · {0}/{1}', format((page+1), ''), format((pages), '')) if events else tr('В этом разделе пока нет турниров.'), kb(rows))
 
     def start_registration(self, uid, pending=None):
@@ -631,6 +641,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
     def admin_event(self, uid, eid):
         self.admin(uid)
         e = self.s.event(eid)
+        if e["status"] == "cancelled":
+            self.send(uid, self.card_text(e, organizer=True), kb([
+                [(tr('Игроки / оплаты'), f"participants:{eid}:0")],
+                [(tr('Удалить навсегда'), f"delete_draft:{eid}")],
+                [(tr('Назад'), "trash")]]))
+            return
         if e["status"] in ("draft", "trash"):
             rows = ([[(tr('Продолжить'), f"edit:{eid}"), (tr('Предпросмотр'), f"preview:{eid}")],
                      [(tr('Ссылка на оплату'), f"edit_pay_url:{eid}")],
@@ -2054,7 +2070,11 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 return
             status = {"close": "closed", "complete": "completed", "cancel_event": "cancelled"}[p[2]]
             self.s.change_status(uid, int(p[1]), status)
-            self.admin_event(uid, int(p[1]))
+            if status == "cancelled":
+                self.send(uid, tr('Турнир отменён и перемещён в корзину.'))
+                self.event_list(uid, "trash")
+            else:
+                self.admin_event(uid, int(p[1]))
         elif a == "repeat":
             source = self.s.event(int(p[1]))
             if source["status"] not in ("published", "closed", "completed", "cancelled") or not source["start"]:
@@ -2071,8 +2091,8 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a == "copy":
             self.pause_wizard(uid)
             source = self.s.event(int(p[1]))
-            if source["status"] == "trash":
-                raise RuleError(tr('Сначала восстановите черновик из корзины.'))
+            if source["status"] in ("trash", "cancelled"):
+                raise RuleError(tr('Нельзя копировать турнир из корзины.'))
             data = json.loads(source["data"])
             data.pop("start", None)
             data.pop("close_at", None)
@@ -2081,10 +2101,21 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             eid = self.s.save_event(uid, data)
             self.send(uid, tr('Копия сохранена. Укажите новую дату и время; записи, очередь и оплаты не копируются.'))
             self.wizard_prompt(uid, {"kind": "wizard", "index": 3, "eid": eid, "data": data})
+        elif a == "trash_clear":
+            count, token = self.s.trash_snapshot()
+            if not count:
+                self.event_list(uid, "trash")
+                return
+            self.send(uid, tr('Удалить все турниры из корзины навсегда? Восстановить их будет нельзя.') + f" ({count})",
+                      kb([[(tr('Удалить всё'), f"trash_clear_yes:{token}"), (tr('Отмена'), "trash")]]))
+        elif a == "trash_clear_yes":
+            self.s.purge_trash(uid, p[1])
+            self.send(uid, tr('Корзина очищена.'))
+            self.event_list(uid, "trash")
         elif a in ("trash_draft", "restore_draft", "delete_draft", "delete_yes"):
             eid = int(p[1])
             if a == "delete_draft":
-                self.send(uid, tr('Окончательно удалить черновик? Восстановить его будет нельзя.'),
+                self.send(uid, tr('Окончательно удалить турнир? Восстановить его будет нельзя.'),
                           kb([[(tr('Удалить навсегда'), f"delete_yes:{eid}"), (tr('Отмена'), f"ae:{eid}")]]))
                 return
             self.s.trash_draft(uid, eid, restore=a == "restore_draft", delete=a == "delete_yes")

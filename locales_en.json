@@ -730,5 +730,15 @@
   "Этот турнир ведётся раундами. Правьте итоги через раунды.": "This tournament is scored by round. Edit the results under Rounds.",
   "Этот турнир нельзя завершить или изменить его результаты.": "You can't finish this tournament or edit its results.",
   "Этот турнир нельзя повторить. Для черновика используйте «Копировать турнир».": "This tournament cannot be repeated. For drafts, use “Copy tournament”.",
-  "Этот формат не поддерживает запись раундов.": "This format doesn't support recording rounds."
+  "Этот формат не поддерживает запись раундов.": "This format doesn't support recording rounds.",
+  "Удалять можно только турниры из корзины.": "Only tournaments in the trash can be deleted.",
+  "Нельзя удалить турнир с начисленным рейтингом.": "A tournament with recorded ratings cannot be deleted.",
+  "Сначала дождитесь обновления карточки отменённого турнира в группе.": "The cancelled tournament card in the group must be updated first.",
+  "Корзина изменилась. Откройте её и подтвердите удаление заново.": "The trash has changed. Reopen it and confirm deletion again.",
+  "Удалить всё": "Delete all",
+  "Турнир отменён и перемещён в корзину.": "Tournament cancelled and moved to trash.",
+  "Удалить все турниры из корзины навсегда? Восстановить их будет нельзя.": "Permanently delete all tournaments in the trash? This cannot be undone.",
+  "Корзина очищена.": "Trash emptied.",
+  "Окончательно удалить турнир? Восстановить его будет нельзя.": "Permanently delete the tournament? This cannot be undone.",
+  "Нельзя копировать турнир из корзины.": "Tournaments in the trash cannot be copied."
 }

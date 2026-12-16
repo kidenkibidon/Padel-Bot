@@ -680,6 +680,35 @@ class DomainTests(unittest.TestCase):
         with self.assertRaises(RuleError):
             self.s.trash_draft(999, self.eid)
 
+    def test_cancelled_events_in_trash_and_purge_preserves_notice(self):
+        self.s.join(self.eid, 1, "go")
+        self.s.change_status(999, self.eid, "cancelled")
+        self.app.event_list(999, "trash")
+        self.assertIn("trash_clear", [b["callback_data"] for row in
+            self.api.calls[-1][1]["reply_markup"]["inline_keyboard"] for b in row])
+        self.assertFalse(self.app.event_keyboard(self.eid)["inline_keyboard"])
+        self.s.trash_draft(999, self.eid, delete=True)
+        with self.assertRaises(RuleError):
+            self.s.event(self.eid)
+        notices = [n for n in self.s.due_notifications() if n["kind"] == "cancel"]
+        self.assertEqual(len(notices), 1)
+        self.assertIsNone(notices[0]["event_id"])
+
+    def test_purge_trash_confirm_snapshot_and_keep_active(self):
+        first = self.s.save_event(999, self.data)
+        self.s.trash_draft(999, first)
+        count, token = self.s.trash_snapshot()
+        self.assertEqual(count, 1)
+        second = self.s.save_event(999, self.data)
+        self.s.trash_draft(999, second)
+        with self.assertRaises(RuleError):
+            self.s.purge_trash(999, token)
+        count, token = self.s.trash_snapshot()
+        self.assertEqual(count, 2)
+        self.assertEqual(self.s.purge_trash(999, token), 2)
+        self.assertEqual(self.s.event(self.eid)["status"], "published")
+        self.assertEqual(self.s.trash_snapshot()[0], 0)
+
     def test_score_points_ties_via_private_telegram_entry(self):
         updated = dict(self.data, capacity=12)
         self.s.save_event(999, updated, self.eid)
