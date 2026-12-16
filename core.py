@@ -1075,7 +1075,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds, EnrollmentRules):
                         'Оплата подтверждена организатором. Ваше место на турнире T-{0} подтверждено.', f'{eid:05d}')),
                         "payment_confirmed", eid)
             elif not value:
-                c.execute("UPDATE payment_holds SET claimed=0 WHERE event_id=? AND user_id=?",(eid,uid))
+                c.execute("UPDATE payment_holds SET claimed=0,claim_token=NULL WHERE event_id=? AND user_id=?",(eid,uid))
             c.execute("UPDATE events SET dirty=1 WHERE id=?",(eid,))
             self._fill(c,eid)
             self.audit(c, actor, "payment", [eid, uid, value])
@@ -1198,13 +1198,17 @@ class Store(NotificationRules, OrganizerOps, LiveRounds, EnrollmentRules):
                         and en["status"] == "confirmed"
                         and float(n["dedupe"].rsplit(":", 1)[1]) == en["joined_at"])
         if n["kind"] == "payment_claim":
-            target=int(n["dedupe"].split(":")[2])
+            parts = n["dedupe"].split(":")
+            target = int(parts[2])
+            # Existing first-claim alerts have no token; preserve them until their own claim is resolved.
+            token = parts[4] if len(parts) == 5 else None
             with self.db() as c:
                 state=c.execute("SELECT status FROM events WHERE id=?",(n["event_id"],)).fetchone()
                 return bool(state and state[0] in ("published","closed") and c.execute("""SELECT 1
                     FROM payment_holds h JOIN entries en USING(event_id,user_id)
-                    WHERE h.event_id=? AND h.user_id=? AND h.claimed=1 AND en.status='pending_payment' AND en.paid=0""",
-                    (n["event_id"],target)).fetchone())
+                    WHERE h.event_id=? AND h.user_id=? AND h.claimed=1 AND h.claim_token IS ?
+                    AND en.status='pending_payment' AND en.paid=0""",
+                    (n["event_id"], target, token)).fetchone())
         if n["kind"] in ("payment_expiry", "payment_reminder"):
             with self.db() as c:
                 try:

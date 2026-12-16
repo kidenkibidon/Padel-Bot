@@ -1,3 +1,6 @@
+from uuid import uuid4
+
+
 class EnrollmentRules:
     @staticmethod
     def strict_payment(event):
@@ -7,8 +10,10 @@ class EnrollmentRules:
         with self.db() as c:
             c.execute("""CREATE TABLE IF NOT EXISTS payment_holds(
                 event_id INTEGER NOT NULL, user_id INTEGER NOT NULL, due REAL NOT NULL,
-                claimed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(event_id,user_id),
+                claimed INTEGER NOT NULL DEFAULT 0, claim_token TEXT, PRIMARY KEY(event_id,user_id),
                 FOREIGN KEY(event_id,user_id) REFERENCES entries(event_id,user_id) ON DELETE CASCADE)""")
+            if "claim_token" not in {row[1] for row in c.execute("PRAGMA table_info(payment_holds)")}:
+                c.execute("ALTER TABLE payment_holds ADD COLUMN claim_token TEXT")
             c.execute("""CREATE TABLE IF NOT EXISTS vacancy_reservations(
                 event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
                 user_id INTEGER NOT NULL, notice_id INTEGER NOT NULL UNIQUE, due REAL, PRIMARY KEY(event_id,user_id))""")
@@ -60,10 +65,12 @@ class EnrollmentRules:
                 raise RuleError(tr('Нет активного резерва. Если уже оплатили, обратитесь к организатору.'))
             if before["claimed"]:
                 return
+            token = uuid4().hex
+            c.execute("UPDATE payment_holds SET claim_token=? WHERE event_id=? AND user_id=?", (token, eid, uid))
             self.audit(c,uid,"payment_claim",[eid,uid])
             keyboard={"inline_keyboard":[[{"text":tr('Игроки / оплаты'),"callback_data":f"participant:{eid}:{uid}"}]]}
             for admin in admins:
                 if c.execute("SELECT 1 FROM users WHERE id=? AND private_started=1",(admin,)).fetchone():
-                    self.enqueue(c,f"payment-claim:{eid}:{uid}:{admin}",admin,
+                    self.enqueue(c,f"payment-claim:{eid}:{uid}:{admin}:{token}",admin,
                                  dual(lambda: trf('Заявка на проверку оплаты · турнир T-{0}',f'{eid:05d}')),
                                  "payment_claim",eid,keyboard=keyboard)

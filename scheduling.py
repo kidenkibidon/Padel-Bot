@@ -144,6 +144,7 @@ class NotificationRules:
                                                         {'text': tr('Думаю'), 'callback_data': f"queue:{e['id']}"}]]}
                     else:
                         text = (trf('Турнир «{0}»: ', format((e['court']), '')) + (tr('Вы записаны.') if en and en[0] == 'confirmed'
+                                else tr('Место удерживается до подтверждения оплаты.') if en and en[0] == 'pending_payment'
                                 else tr('Вы больше не в очереди.') if en and en[0] != 'ready' else tr('Мест больше нет или запись закрыта.')))
                         keyboard = {'inline_keyboard': []}
                 import json

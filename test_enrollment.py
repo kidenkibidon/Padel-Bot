@@ -53,6 +53,60 @@ class EnrollmentTests(unittest.TestCase):
         self.s.join(eid,2,"no")
         self.assertFalse(self.s.notification_valid(notice))
 
+    def test_repeat_payment_alert_after_rejection_but_not_repeat_taps(self):
+        eid = self.event()
+        self.s.join(eid, 1, "go")
+        self.s.claim_payment(eid, 1, [2, 3])
+        original = self.s.due_notifications()
+        self.assertEqual([n["user_id"] for n in original], [2, 3])
+        self.assertTrue(all(self.s.notification_valid(n) for n in original))
+        self.s.notification_result(original[0], "sent")
+        self.s.paid(99, eid, 1, False)
+        self.assertFalse(self.s.notification_valid(original[1]))
+        # Same clock time deliberately: no reliance on timestamp uniqueness.
+        self.s.claim_payment(eid, 1, [2, 3])
+        self.s.claim_payment(eid, 1, [2, 3])
+        self.assertFalse(self.s.notification_valid(original[1]))
+        fresh = [n for n in self.s.due_notifications() if self.s.notification_valid(n)]
+        self.assertEqual([n["user_id"] for n in fresh], [2, 3])
+        self.assertTrue(all(n["id"] > original[-1]["id"] for n in fresh))
+        self.s.paid(99, eid, 1, True)
+        self.assertFalse(any(self.s.notification_valid(n) for n in fresh))
+
+    def test_existing_claim_survives_additive_migration(self):
+        eid = self.event()
+        self.s.join(eid, 1, "go")
+        with self.s.db() as c:
+            c.execute("ALTER TABLE payment_holds DROP COLUMN claim_token")
+            c.execute("UPDATE payment_holds SET claimed=1")
+            self.s.enqueue(c, f"payment-claim:{eid}:1:2", 2, "Legacy", "payment_claim", eid)
+        self.s.init_enrollment()
+        self.s.init_enrollment()
+        legacy, = self.s.due_notifications()
+        self.assertTrue(self.s.notification_valid(legacy))
+        self.s.paid(99, eid, 1, False)
+        self.s.claim_payment(eid, 1, [2])
+        self.assertFalse(self.s.notification_valid(legacy))
+        final = [n for n in self.s.due_notifications() if self.s.notification_valid(n)]
+        self.assertEqual(len(final), 1)
+        self.assertGreater(final[0]["id"], legacy["id"])
+
+    def test_paid_waitlist_spot_edits_original_message(self):
+        eid = self.event()
+        for uid in range(1, 5):
+            self.s.join(eid, uid, "go")
+            self.s.paid(99, eid, uid, True)
+        self.s.join(eid, 5, "go")
+        self.s.join(eid, 1, "no")
+        notice, = self.s.vacancy_tasks()
+        self.s.vacancy_result(notice, message_id=987)
+        self.assertEqual(self.s.join(eid, 5, "go"), "pending_payment")
+        updated, = self.s.vacancy_tasks()
+        self.assertEqual(updated["message_id"], 987)
+        self.assertFalse(updated["active"])
+        self.assertIn("Место удерживается до подтверждения оплаты.", updated["text"])
+        self.assertEqual(updated["keyboard"], {"inline_keyboard": []})
+
     def test_not_strict_free_or_pay_later(self):
         self.assertEqual(self.s.join(self.event(price=0),1,"go"),"confirmed")
         self.assertEqual(self.s.join(self.event(policy="later"),1,"go"),"confirmed")

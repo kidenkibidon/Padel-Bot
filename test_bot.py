@@ -49,6 +49,30 @@ class DomainTests(unittest.TestCase):
         for uid in range(1, 5):
             self.s.join(self.eid, uid, "go")
 
+    def test_payment_resubmission_notifies_organizer_once_through_telegram_path(self):
+        eid = self.s.save_event(999, {**self.data, "payment_policy": "strict"})
+        self.s.publish(999, eid)
+        self.s.touch_user({"id": 999, "first_name": "Organizer"}, True)
+        self.repeat_click(f"go:{eid}", uid=1)
+        self.assertEqual(self.repeat_buttons()["Я оплатил"], f"pay_claim:{eid}")
+        def delivered():
+            return [payload for method, payload in self.api.calls
+                    if method == "sendMessage" and payload["chat_id"] == 999
+                    and "Заявка на проверку оплаты" in payload["text"]]
+
+        self.repeat_click(f"pay_claim:{eid}", uid=1)
+        self.app.deliver()
+        self.assertEqual(len(delivered()), 1)
+        self.repeat_click(f"paid:{eid}:1:0")
+        self.repeat_click(f"pay_claim:{eid}", uid=1)
+        self.repeat_click(f"pay_claim:{eid}", uid=1)
+        self.app.deliver()
+        self.assertEqual(len(delivered()), 2)
+        button = delivered()[-1]["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(button["callback_data"], f"participant:{eid}:1")
+        self.repeat_click(f"paid:{eid}:1:1")
+        self.assertEqual(self.s.entry(eid, 1)["status"], "confirmed")
+
     def test_tournament_card_uses_reference_sections_without_changing_names_or_buttons(self):
         for uid, status in ((1, "go"), (2, "queue"), (3, "no")):
             self.s.join(self.eid, uid, status)
