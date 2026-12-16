@@ -150,6 +150,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.group = group
         self.username = username or "padel_escape_bot"
         self.levels = levels or DEFAULT_LEVELS
+        self.mini_app_url = None
 
     def admin(self, uid):
         if uid not in self.admins:
@@ -187,7 +188,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                       "lang:ru" if language() == "en" else "lang:en")])
         if uid in self.admins:
             rows.append([(tr('Админка'), "admin")])
-        return self.send(uid, tr('🎾 <b>PADEL ESCAPE</b>\nВыберите действие:'), kb(rows))
+        keyboard = kb(rows)
+        if self.mini_app_url:
+            keyboard["inline_keyboard"].insert(0, self.mini_app_button())
+        return self.send(uid, tr('🎾 <b>PADEL ESCAPE</b>\nВыберите действие:'), keyboard)
+
+    def mini_app_button(self):
+        label = "🎾 Open Mini App" if language() == "en" else "🎾 Открыть Mini App"
+        return [{"text": label, "web_app": {"url": self.mini_app_url}}]
 
     def select_language(self, uid, choice):
         if choice not in ("ru", "en"):
@@ -1467,6 +1475,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     with using_language(self.s.chat_language(uid)):
                         self.event_list(uid, "events")
             return
+        if cmd == "/miniapp":
+            if self.mini_app_url:
+                return self.send(uid, "🎾 Padel Escape Mini App",
+                                 {"inline_keyboard": [self.mini_app_button()]})
+            return self.send(uid, "Mini App временно недоступен." if language() != "en"
+                             else "The Mini App is temporarily unavailable.")
         if cmd == "/cancel":
             self.pause_wizard(uid)
             self.menu(uid)
@@ -2493,8 +2507,9 @@ def main():
     miniapp = MiniApp(app, token, FORMATS)
     health_server = start_health_server(miniapp)
     if health_server is not None and miniapp.assets_ready():
-        sync_menu_background(api, menu_url(os.environ.get("MINI_APP_URL"),
-                                         os.environ.get("RENDER_EXTERNAL_URL")))
+        app.mini_app_url = menu_url(os.environ.get("MINI_APP_URL"),
+                                   os.environ.get("RENDER_EXTERNAL_URL"))
+        sync_menu_background(api, app.mini_app_url)
     LOG.info("Bot started: @%s", info["username"])
     last_refresh = 0
     last_backup = 0

@@ -84,6 +84,21 @@ class DomainTests(unittest.TestCase):
         self.repeat_click("nickname_cancel", uid=1)
         self.assertIn("nickname", actions())
 
+    def test_miniapp_launch_button_is_private_and_works_without_default_menu(self):
+        self.app.mini_app_url = "https://test.example/miniapp/"
+        self.app.menu(1)
+        menu = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(menu[0][0]["web_app"], {"url": self.app.mini_app_url})
+        message = {"from": {"id": 1, "first_name": "Player"}, "text": "/miniapp",
+                   "chat": {"id": -123, "type": "supergroup"}}
+        n = len(self.api.calls)
+        self.app.handle({"message": message})
+        self.assertEqual(len(self.api.calls), n)
+        message["chat"] = {"id": 1, "type": "private"}
+        self.app.handle({"message": message})
+        only_row, = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(only_row[0]["web_app"], {"url": self.app.mini_app_url})
+
     def test_optional_nickname_changes_only_public_label(self):
         self.s.join(self.eid, 1, "go")
         before = self.s.rating_profile(1)
