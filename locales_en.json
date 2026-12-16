@@ -740,5 +740,6 @@
   "Удалить все турниры из корзины навсегда? Восстановить их будет нельзя.": "Permanently delete all tournaments in the trash? This cannot be undone.",
   "Корзина очищена.": "Trash emptied.",
   "Окончательно удалить турнир? Восстановить его будет нельзя.": "Permanently delete the tournament? This cannot be undone.",
-  "Нельзя копировать турнир из корзины.": "Tournaments in the trash cannot be copied."
+  "Нельзя копировать турнир из корзины.": "Tournaments in the trash cannot be copied.",
+  "Подтверждение устарело. Откройте корзину и попробуйте снова.": "The confirmation expired. Reopen the trash and try again."
 }
