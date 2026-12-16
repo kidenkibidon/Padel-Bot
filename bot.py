@@ -22,6 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scoring import validate_scores
+from moderation import ModerationUI
 from format_rounds import KING_FIXED_LABEL
 from round_admin import LiveRoundUI
 from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
@@ -139,7 +140,7 @@ class Telegram:
                          link_preview_options={"is_disabled": True}, **({"reply_markup": keyboard} if keyboard else {}), **extra)
 
 
-class App(LiveRoundUI, CourtCatalogUI):
+class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
     def __init__(self, store, api, owner, admins=(), group=None, username=None, levels=None):
         self.s, self.api, self.owner = store, api, owner
         self.admins = set(admins) | {owner}
@@ -568,6 +569,7 @@ class App(LiveRoundUI, CourtCatalogUI):
             [("Доступность и запросы 🎾", "avadmin:week")],
             [("Рассылка", "broadcast"), ("Закреп регистрации", "registration_post")],
             [("Настройки", "settings"), ("Как считается рейтинг", "rating_rules")],
+            *([[("Антиспам", "spam")]] if uid == self.owner else []),
         ]))
 
     def admin_event(self, uid, eid):
@@ -1836,7 +1838,9 @@ class App(LiveRoundUI, CourtCatalogUI):
     def admin_callback(self, uid, p):
         self.admin(uid)
         a = p[0]
-        if a in ("courts", "court_add", "court_open", "court_edit", "court_use", "court_form"):
+        if a in ("spam", "spam_mode", "spam_del", "spam_keep"):
+            self.spam_callback(uid, p)
+        elif a in ("courts", "court_add", "court_open", "court_edit", "court_use", "court_form"):
             self.court_callback(uid, p)
         elif a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final", "lr_table", "lr_config"):
             self.live_callback(uid, p)
@@ -2168,7 +2172,11 @@ class App(LiveRoundUI, CourtCatalogUI):
                 if not private and chat and chat == int(self.s.get_setting("group_id", self.group) or 0):
                     self.s.group_activity(chat, uid, self.s.clock())
                 self.callback(q)
-            elif m and not m["from"].get("is_bot"):
+            elif update.get("edited_message"):
+                self.spam_message(update["edited_message"], edited=True)
+            elif m and m.get("from") and not m["from"].get("is_bot"):
+                if self.spam_message(m):
+                    return
                 uid = m["from"]["id"]
                 private = m["chat"]["type"] == "private"
                 chat = m["chat"].get("id")
@@ -2409,7 +2417,7 @@ def main():
     while running:
         try:
             updates = api.call("getUpdates", offset=store.get_setting("offset", 0),
-                               timeout=10, allowed_updates=["message", "callback_query", "chat_member"])
+                               timeout=10, allowed_updates=["message", "edited_message", "callback_query", "chat_member"])
             for u in updates:
                 app.handle(u)
                 store.setting("offset", u["update_id"]+1)
