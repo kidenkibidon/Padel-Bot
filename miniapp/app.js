@@ -100,8 +100,8 @@
     literal($("events-empty"),copy().emptyEvents).hidden = events.length !== 0;
   }
   const calendarWords = {
-    ru:{scheduled:"Запланирован",live:"Идёт сейчас",completed:"Завершён",pending:"Ждём итоги",played:"Ты играл(а)",prev:"Предыдущий месяц",next:"Следующий месяц",none:"На этот день турниров нет.",week:["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]},
-    en:{scheduled:"Scheduled",live:"In progress",completed:"Completed",pending:"Awaiting results",played:"You played",prev:"Previous month",next:"Next month",none:"No tournaments on this day.",week:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]}
+    ru:{scheduled:"Запланирован",live:"Идёт сейчас",completed:"Завершён",pending:"Ждём итоги",played:"Ты играл(а)",today:"Сегодня",prev:"Предыдущий месяц",next:"Следующий месяц",none:"На этот день турниров нет.",week:["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]},
+    en:{scheduled:"Scheduled",live:"In progress",completed:"Completed",pending:"Awaiting results",played:"You played",today:"Today",prev:"Previous month",next:"Next month",none:"No tournaments on this day.",week:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]}
   };
   const phaseOf = event => ["scheduled","live","completed","pending"].includes(clean(event.phase)) ?
     event.phase : event.status==="completed" ? "completed" : "scheduled";
@@ -166,7 +166,7 @@
       tile.dataset.day=key;
       tile.setAttribute("aria-pressed",String(key===selectedDate));
       if (key===today) tile.setAttribute("aria-current","date");
-      tile.setAttribute("aria-label",[dayFmt.format(isoDate(key)),...labels.map(p=>words[p]),played?words.played:""].filter(Boolean).join(" · "));
+      tile.setAttribute("aria-label",[dayFmt.format(isoDate(key)),key===today?words.today:"",...labels.map(p=>words[p]),played?words.played:""].filter(Boolean).join(" · "));
       tile.addEventListener("click",()=>calendarSelect(key));
       tile.append(create("span","calendar-number",String(day)));
       const dots=create("span","calendar-dots");
@@ -177,7 +177,9 @@
     }
     $("calendar-grid").replaceChildren(...cells);
     const selected=byDay.get(selectedDate)||[];
-    literal($("calendar-day"),dayFmt.format(isoDate(selectedDate)));
+    const dayTitle=$("calendar-day");
+    dayTitle.replaceChildren(create("span","",dayFmt.format(isoDate(selectedDate))));
+    if (selectedDate===today) dayTitle.append(create("span","calendar-today",words.today));
     $("calendar-list").replaceChildren(...selected.map(event=>makeEventCard(event,true)));
     literal($("calendar-empty"),words.none).hidden=selected.length>0;
     const legend=phases.map(p=>{

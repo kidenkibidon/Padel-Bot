@@ -2,11 +2,11 @@
 *,*::before,*::after{box-sizing:border-box}
 body{margin:0;padding:max(env(safe-area-inset-top,0px),var(--tg-content-safe-area-inset-top,0px)) env(safe-area-inset-right,0px) max(env(safe-area-inset-bottom,0px),var(--tg-content-safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px)}
 [hidden]{display:none!important} .app{max-width:46rem;margin:auto;padding:16px 16px 0}
-.hero{position:relative;isolation:isolate;overflow:hidden;background:var(--cobalt);border-radius:18px;min-height:200px;padding:20px;color:white}
+.hero{position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(124deg,#172f9d 0%,var(--cobalt) 72%);border-radius:18px;min-height:200px;padding:20px;color:white}
 .hero>*:not(svg){position:relative}.court{position:absolute;right:-10px;bottom:-27px;width:236px;height:178px;color:#849af6;opacity:.47;pointer-events:none;z-index:-1}
-.brand,.eyebrow,footer{font-size:.68rem;font-weight:750;letter-spacing:.18em}
-.brand{display:flex;align-items:center;gap:12px;font-size:clamp(.95rem,4.4vw,1.3rem);font-weight:850;letter-spacing:.14em;color:#fff}.mark{width:20px;height:20px;flex:0 0 20px;transform:rotate(45deg);border:2px solid var(--mint);box-shadow:0 0 0 3px #c8f0de2e,inset 0 0 0 3px #c8f0de2a;display:inline-block;margin:3px 5px}
-.eyebrow{color:var(--mint);margin-top:26px}.hero h1{font:500 clamp(2rem,7vw,3.1rem)/1.03 Georgia,serif;margin:.32rem 0 .4rem}.hero p{font-size:.88rem;margin:0;color:#f8fbff;max-width:24ch}
+.eyebrow,footer{font-size:.68rem;font-weight:750;letter-spacing:.18em}
+.brand{display:flex;align-items:center;gap:10px;color:#fff}.wordmark{position:relative;display:inline-block;font-size:clamp(1.22rem,5.9vw,2rem);font-weight:900;line-height:1.08;letter-spacing:.095em;white-space:nowrap;padding-bottom:8px}.wordmark::after{content:"";position:absolute;left:0;bottom:0;width:2.2rem;height:2px;border-radius:2px;background:var(--mint)}.mark{width:20px;height:20px;flex:0 0 20px;transform:rotate(45deg);border:2px solid var(--mint);box-shadow:0 0 0 3px #c8f0de2e,inset 0 0 0 3px #c8f0de2a;display:inline-block;margin:3px 5px}
+.eyebrow{color:var(--mint);margin-top:20px}.hero h1{font:500 clamp(1.2rem,5.1vw,1.78rem)/1.15 Georgia,serif;margin:.34rem 0 .4rem;color:#edf1ff}.hero p{font-size:.88rem;margin:0;color:#f8fbff;max-width:24ch}
 .notice{padding:24px 14px}.notice h2,.section-head h2{font-size:1.29rem;line-height:1.2;margin:0}.notice p,.empty{color:var(--sub);font-size:.92rem;line-height:1.5}
 button,input,select{font:inherit;min-height:44px;color:var(--ink)}button{cursor:pointer} button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--cobalt);outline-offset:3px}
 #retry{border:0;border-radius:8px;background:var(--control);color:white;font-weight:700;padding:0 16px}
@@ -47,7 +47,7 @@ footer{margin-top:28px;display:flex;justify-content:space-between;padding:10px 0
 .calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
 .calendar-weekday{text-align:center;font-size:.67rem;font-weight:750;color:var(--sub);padding:3px 0}
 .calendar-tile{padding:4px 2px;min-width:0;display:grid;justify-items:center;align-content:center;gap:2px;font-size:.87rem;font-weight:700;line-height:1.15;border:1px solid transparent;border-radius:8px;background:#f5f6f1}
-.calendar-tile[aria-current=date]{color:#1534b5;text-decoration:underline;text-underline-offset:.13rem}.calendar-tile[aria-pressed=true]{background:#e4ebff;border-color:#5366cc}
+.calendar-tile[aria-pressed=true]{background:#e0eae2}.calendar-tile[aria-current=date] .calendar-number{font-weight:850;text-decoration:underline;text-underline-offset:.16rem}.calendar-tile:focus-visible{outline:2px dashed #48574e;outline-offset:1px}.calendar-today{display:inline-block;margin-inline-start:.5rem;font:700 .69rem/1.2 system-ui,sans-serif;color:#284638;background:#e0eae2;border-radius:5px;padding:.2rem .35rem;vertical-align:middle}
 .calendar-tile.played,.calendar-event.played{box-shadow:inset 0 0 0 2px #244d9e}
 .calendar-dots{display:flex;gap:2px;min-height:8px;align-items:center}
 .calendar-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--phase,#66736e);flex:none}

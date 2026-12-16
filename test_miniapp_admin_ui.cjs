@@ -29,14 +29,15 @@ function button(node,label) {
 const wait=(ms=0)=>new Promise(resolve=>setTimeout(resolve,ms));
 const out={ref:"r-out",code:"P-AAAAAAAA",name:"Outgoing",level:"C",replaceable:true,status:"confirmed"};
 const alt={ref:"r-new",code:"P-BBBBBBBB",name:"Incoming",level:"B",replaceable:false,status:"new"};
-function setup(admin) {
+function setup(admin, options={}) {
   const ids={};
   const byId=id=>ids[id]??=new Node("shell");
   const root=byId("event-list"), calls=[];
   const doc={documentElement:{},getElementById:byId,createElement:t=>new Node(t),addEventListener(){}};
-  const data={viewer:{language:"en",admin},players:[],formats:["Mexicano"],tournaments:[
+  const data={viewer:{language:options.language??"en",admin},players:[],formats:["Mexicano"],tournaments:[
     {id:12,scoreboard:true,code:"T-00012",phase:"scheduled",status:"published",start:Math.floor(Date.now()/1000)}
   ]};
+  if (options.tournaments) data.tournaments=options.tournaments;
   let phase="scheduled", revision=3, replaced=false, stale=true, optedIn=true;
   const board=()=>({
     phase,confirmed:4,finalized:phase==="completed",rounds:[],standings:[],
@@ -78,10 +79,10 @@ function setup(admin) {
   };
   vm.runInNewContext(app,{
     document:doc,window:{confirm:()=>optedIn,Telegram:{WebApp:{initData:"signed",ready(){}}},dispatchEvent(){}},
-    fetch:mockedFetch,AbortController,URLSearchParams,Intl,Date,setTimeout:(fn,ms)=>setTimeout(fn,ms<=300?5:ms),
+    fetch:mockedFetch,AbortController,URLSearchParams,Intl,Date:options.date??Date,setTimeout:(fn,ms)=>setTimeout(fn,ms<=300?5:ms),
     clearTimeout,setInterval:()=>1,clearInterval(){},CustomEvent:class{}
   });
-  return {root,calls,decline:()=>{optedIn=false},agree:()=>{optedIn=true}};
+  return {root,calls,byId,decline:()=>{optedIn=false},agree:()=>{optedIn=true}};
 }
 (async()=>{
   const member=setup(false);
@@ -140,5 +141,35 @@ function setup(admin) {
   await wait();
   assert.match(admin.root.text,/Completed/);
   assert.match(admin.root.text,/Results are included/);
-  console.log("Mini App role controls, tournament lifecycle, roster search/preview/stale recovery/confirmation passed");
+  class DubaiFixtureDate extends Date {
+    constructor(...args){super(...(args.length ? args : ["2026-12-16T19:47:00Z"]));}
+  }
+  for (const [language,today,played,empty] of [
+    ["ru","Сегодня","Ты играл(а)","На этот день турниров нет."],
+    ["en","Today","You played","No tournaments on this day."]
+  ]) {
+    const c=setup(false,{language,date:DubaiFixtureDate,tournaments:[
+      {id:1,start:+new Date("2026-12-17T09:00:00+04:00")/1000,phase:"completed",played:true,title:"Fixture"},
+      {id:2,start:+new Date("2026-12-18T09:00:00+04:00")/1000,phase:"scheduled",played:false,title:"Upcoming"}
+    ]});
+    await wait();
+    c.byId("show-calendar").fire("click");
+    const tile=day=>all(c.byId("calendar-grid"), el=>el.dataset.day==="2026-12-"+day)[0];
+    assert.equal(tile(16).attrs["aria-pressed"],"true");
+    assert.equal(tile(16).attrs["aria-current"],"date");
+    assert.ok(tile(16).attrs["aria-label"].includes(today));
+    assert.ok(!tile(16).attrs["aria-label"].includes(played));
+    assert.ok(!tile(16).className.includes(" played"));
+    assert.ok(c.byId("calendar-day").text.includes(today));
+    assert.equal(c.byId("calendar-empty").text,empty);
+    assert.equal(c.byId("calendar-empty").hidden,false);
+    assert.ok(tile(17).attrs["aria-label"].includes(played));
+    assert.ok(tile(17).className.includes(" played"));
+    assert.ok(!tile(18).className.includes(" played"));
+    tile(17).fire("click");
+    assert.ok(!c.byId("calendar-day").text.includes(today));
+    assert.equal(c.byId("calendar-empty").hidden,true);
+    assert.ok(c.byId("calendar-list").text.includes(played));
+  }
+  console.log("Mini App admin actions and RU/EN calendar markers passed");
 })().catch(err=>{console.error(err);process.exitCode=1});
