@@ -1,4 +1,4 @@
-"""Read-only Telegram Mini App transport backed by the running bot's SQLite store."""
+"""Authenticated Telegram Mini App transport backed by the running bot store."""
 import hashlib
 import hmac
 import json
@@ -9,6 +9,9 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
+from core import RuleError
+from miniapp_scores import ScoreBoard, ScoreRequestError, published_score_event
+
 LOG = logging.getLogger("padel")
 MAX_INIT_AGE = 7200
 MAX_INIT_BYTES = 8192
@@ -18,6 +21,8 @@ ASSETS = {
     "/miniapp/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 BOOTSTRAP = "/miniapp/api/bootstrap"
+SCORES = re.compile(r"/miniapp/api/tournaments/([1-9][0-9]{0,15})/scores\Z")
+MAX_SCORE_BODY = 16384
 
 
 def telegram_user(init_data, token, now=None):
@@ -130,6 +135,7 @@ class MiniApp:
         self.asset_dir = Path(asset_dir or (Path(__file__).resolve().parent / "miniapp"))
         self.now = now
         self.capacity = threading.BoundedSemaphore(8)
+        self.scoring = ScoreBoard(app, token)
 
     def assets_ready(self):
         return all((self.asset_dir / name).is_file() for name, _ in ASSETS.values())
@@ -150,7 +156,10 @@ class MiniApp:
                                 "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org")
         handler.end_headers()
         if not head and body:
-            handler.wfile.write(body)
+            try:
+                handler.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):
+                pass
 
     def _json(self, handler, code, payload, head):
         data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
@@ -176,21 +185,42 @@ class MiniApp:
                 {"id": event["id"], "title": event.get("title") or fmt or "Padel Escape",
                  "format": fmt, "start": int(event["start"] or 0),
                  "location": event.get("court") or "",
-                 "status": event["status"], "capacity": int(event["capacity"] or 0)}
+                 "status": event["status"], "capacity": int(event["capacity"] or 0),
+                 "scoreboard": bool(published_score_event(event))}
             )
         return {"viewer": {"admin": uid in self.app.admins,
                            "language": "en" if store.chat_language(uid) == "en" else "ru"},
                 "players": players, "formats": list(self.formats), "tournaments": tournaments}
 
-    def handle(self, handler, head=False):
+    def _score_body(self, handler):
+        types = handler.headers.get_all("Content-Type", [])
+        sizes = handler.headers.get_all("Content-Length", [])
+        if len(types) != 1 or types[0].split(";",1)[0].strip().casefold() != "application/json":
+            raise ScoreRequestError(415,"invalid_request")
+        if handler.headers.get("Transfer-Encoding") or len(sizes)!=1 or not re.fullmatch(r"[0-9]{1,6}",sizes[0]):
+            raise ScoreRequestError(400,"invalid_request")
+        size=int(sizes[0])
+        if not 1<=size<=MAX_SCORE_BODY:
+            raise ScoreRequestError(413,"invalid_request")
+        try:
+            if hasattr(handler,"connection"):
+                handler.connection.settimeout(6)
+            raw=handler.rfile.read(size)
+            if len(raw)!=size:
+                raise ValueError("incomplete")
+            return json.loads(raw.decode())
+        except (ValueError,UnicodeError,RecursionError,OSError):
+            raise ScoreRequestError(400,"invalid_request") from None
+
+    def handle(self, handler, head=False, write=False):
         route, sep, query = handler.path.partition("?")
-        if route == "/miniapp" and not sep:
+        if route == "/miniapp" and not sep and not write:
             handler.send_response(308)
             handler.send_header("Location", "/miniapp/")
             handler.send_header("Content-Length", "0")
             handler.end_headers()
             return True
-        if route in ASSETS:
+        if route in ASSETS and not write:
             name, mime = ASSETS[route]
             try:
                 body = (self.asset_dir / name).read_bytes()
@@ -199,7 +229,8 @@ class MiniApp:
                 return True
             self._reply(handler, 200, body, mime, head, asset=True)
             return True
-        if route != BOOTSTRAP:
+        match = SCORES.fullmatch(route)
+        if not match and (route != BOOTSTRAP or write):
             return False
         if sep:
             self._json(handler, 400, {"error": "invalid_request"}, head)
@@ -219,8 +250,19 @@ class MiniApp:
                 member = self.app.api.call("getChatMember", chat_id=group, user_id=uid)
                 if not _active_member(member):
                     status, payload = 403, {"error": "group_membership_required"}
+                elif write and uid not in self.app.admins:
+                    status, payload = 403, {"error":"admin_required"}
+                elif match:
+                    eid = int(match[1])
+                    payload = (self.scoring.change(uid,eid,self._score_body(handler)) if write
+                               else self.scoring.view(eid,uid in self.app.admins))
+                    status = 200
                 else:
                     status, payload = 200, self._payload(uid)
+            except ScoreRequestError as exc:
+                status, payload = exc.status, {"error":exc.code}
+            except RuleError as exc:
+                status, payload = 409, {"error":"score_rule","message":str(exc)}
             except Exception:
                 LOG.warning("Mini App data request unavailable")
                 status, payload = 503, {"error": "temporarily_unavailable"}
