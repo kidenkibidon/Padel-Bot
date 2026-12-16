@@ -148,7 +148,7 @@
       button.setAttribute("aria-expanded","true");
       const state={id:event.id,panel,button,notice,content};
       opened=state;
-      state.timer=setInterval(()=>{ if(!document.hidden && !data?.viewer?.admin) void refreshScores(state,true); },20000+Math.floor(Math.random()*8000));
+      state.timer=setInterval(()=>{ if(!document.hidden) void refreshScores(state,true); },20000+Math.floor(Math.random()*8000));
       void refreshScores(state);
     });
     button.setAttribute("aria-controls",panel.id);
@@ -169,6 +169,23 @@
     if (board.dirty) out.push(create("p","score-meta",scores().dirty));
     else if (board.finalized) out.push(create("p","score-meta",scores().finalized));
     if (!board.rounds.length) out.push(create("p","score-meta",scores().none));
+    if (board.preview && board.rounds.length === 0) {
+      const preview=board.preview, en=language==="en";
+      const block=create("section","round-card padel-projected");
+      block.append(create("h4","", (en?"Provisional draw · round ":"Предварительный состав · раунд ")+preview.round));
+      block.append(create("p","score-meta", en?"Updates as registrations change. This is not a saved round.":"Обновляется при изменении записей. Это ещё не сохранённый раунд."));
+      if (!preview.matches.length) block.append(create("p","score-meta",en?"Four confirmed players are needed per court.":"На корт нужно четыре подтверждённых игрока."));
+      for (const [i,m] of preview.matches.entries()) {
+        const row=create("div","score-line");
+        row.append(create("span","",scores().court+" "+(i+1)),create("span","",m.a.join(" + ")),
+          create("strong","","vs"),create("span","",m.b.join(" + ")));
+        block.append(row);
+      }
+      if (preview.bench.length && preview.matches.length) {
+        block.append(create("p","score-meta",scores().bench+": "+preview.bench.join(", ")));
+      }
+      out.push(block);
+    }
     for (const rd of board.rounds.slice().reverse()) {
       const block=create("section","round-card");
       const head=create("div","score-actions");
@@ -374,6 +391,7 @@
     renderPlayers();
     $("notice").hidden = true;
     $("content").hidden = false;
+    window.dispatchEvent?.(new CustomEvent("padel:calculator-data",{detail:{language, formats:value.formats}}));
   }
   async function load() {
     if (busy) return;
