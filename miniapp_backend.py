@@ -19,6 +19,8 @@ ASSETS = {
     "/miniapp/": ("index.html", "text/html; charset=utf-8"),
     "/miniapp/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/miniapp/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/miniapp/calculator.js": ("calculator.js", "text/javascript; charset=utf-8"),
+    "/miniapp/calculator.css": ("calculator.css", "text/css; charset=utf-8"),
 }
 BOOTSTRAP = "/miniapp/api/bootstrap"
 SCORES = re.compile(r"/miniapp/api/tournaments/([1-9][0-9]{0,15})/scores\Z")
