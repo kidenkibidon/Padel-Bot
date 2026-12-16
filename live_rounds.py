@@ -2,7 +2,8 @@
 import json
 import math
 from scoring import point_places
-from format_rounds import americano, encounter, fixed_pairs, format_kind, king_next, king_places, minimum_rounds, teams_of
+from format_rounds import (KING_FIXED_LABEL, KING_FORMATS, americano, encounter, fixed_pairs,
+                           format_kind, king_next, king_places, king_rotating, minimum_rounds, teams_of)
 
 
 class LiveRounds:
@@ -23,6 +24,15 @@ class LiveRounds:
             columns = {r[1] for r in c.execute("PRAGMA table_info(live_round_guests)")}
             if "signed_up" not in columns:
                 c.execute("ALTER TABLE live_round_guests ADD COLUMN signed_up INTEGER NOT NULL DEFAULT 0")
+            # The only King mode in the previous release used fixed teams. Keep
+            # that rule (and the exact scored rounds) for already played events.
+            if c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('king_modes_v1','true')").rowcount:
+                for row in c.execute("""SELECT DISTINCT e.id,e.data FROM events e
+                  JOIN live_tournament_rounds r ON e.id=r.event_id""").fetchall():
+                    data = json.loads(row[1])
+                    if format_kind(data) == "king":
+                        data["format"] = KING_FIXED_LABEL
+                        c.execute("UPDATE events SET data=? WHERE id=?", (json.dumps(data),row[0]))
 
     @staticmethod
     def _guest_count(c, eid):
@@ -99,7 +109,7 @@ class LiveRounds:
         revision = state[0] if state else 0
         finalized = state[1] if state else None
         kind = format_kind(self._event(c, eid))
-        places = king_places(rounds[-1]["matches"]) if kind == "king" and rounds else point_places(points)
+        places = king_places(rounds[-1]["matches"]) if kind in KING_FORMATS and rounds else point_places(points)
         return dict(revision=revision,finalized_revision=finalized,finalized=finalized is not None,
                     dirty=revision != finalized,guests=guests,rounds=rounds,points=points,games=games,places=places,participant_count=len(points))
 
@@ -187,7 +197,7 @@ class LiveRounds:
             state = self._live_edit(c, eid, expected_revision)
             e = self._event(c, eid)
             kind = format_kind(e)
-            if kind not in ("americano", "fixed", "king") or e["status"] not in ("published", "closed"):
+            if kind not in ("americano", "fixed", *KING_FORMATS) or e["status"] not in ("published", "closed"):
                 raise RuleError("Автораспределение доступно только для активного турнира.")
             registered = self._live_confirmed(c, eid)
             guests = {f"g:{r[0]}":r[1] for r in c.execute(
@@ -199,6 +209,13 @@ class LiveRounds:
             raise RuleError("Для автораспределения нужно ровно по четыре записанных игрока на корт (4–24).")
         if kind == "americano":
             return americano(ratings, state["rounds"], ratings)
+        if kind == "king":
+            if state["rounds"]:
+                last = state["rounds"][-1]["matches"]
+                previous = {ref for m in last for side in ("a","b") for ref in m[side]}
+                if set(ratings) != previous:
+                    raise RuleError("Состав изменился после последнего раунда. Проверьте записи или распределите игроков вручную.")
+            return king_rotating(state["rounds"], ratings)
         if not state["rounds"]:
             raise RuleError("Сначала назначьте пары вручную, введите счёт и сохраните первый раунд.")
         first = state["rounds"][0]["matches"]
@@ -257,9 +274,9 @@ class LiveRounds:
             if kind == "match" and (round_no != 1 or len(normalized) != 1 or
                     sorted((normalized[0]["score_a"], normalized[0]["score_b"])) not in ([0,2], [1,2])):
                 raise RuleError("Для одиночного матча нужен один корт и итог по сетам: 2:0, 2:1, 0:2 или 1:2.")
-            if kind in ("fixed", "king"):
-                if kind == "king" and any(m["score_a"] == m["score_b"] for m in normalized):
-                    raise RuleError("На каждом корте должен быть победитель. При равном счёте сыграйте решающее очко.")
+            if kind in KING_FORMATS and any(m["score_a"] == m["score_b"] for m in normalized):
+                raise RuleError("На каждом корте должен быть победитель. При равном счёте сыграйте решающее очко.")
+            if kind in ("fixed", "king_fixed"):
                 other_rounds = [rd for rd in data["rounds"] if rd["round_no"] != round_no]
                 for rd in other_rounds:
                     if teams_of(normalized) != teams_of(rd["matches"]):

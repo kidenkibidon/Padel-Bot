@@ -22,6 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scoring import validate_scores
+from format_rounds import KING_FIXED_LABEL
 from round_admin import LiveRoundUI
 from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
 from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, validate_payment_url, format_rating_delta, is_training
@@ -33,7 +34,7 @@ LABELS = {"confirmed": "Иду", "ready": "Жду место", "offered": "Пр�
           "unsure": "Пока не уверен", "declined": "Не иду"}
 STATUSES = {"draft": "Черновик", "published": "Запись открыта", "closed": "Запись закрыта",
             "completed": "Завершён", "cancelled": "Отменён", "trash": "Корзина"}
-FORMATS = ["Americano", "Mexicano", "Тренировка", "Матчи", "Парные", "Король корта"]
+FORMATS = ["Americano", "Mexicano", "Тренировка", "Матчи", "Парные", "Король корта", KING_FIXED_LABEL]
 DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
 AVAIL_PERIODS = ("Утро", "День", "Вечер")
 INCLUDED_OPTIONS = ("Вода", "Мячи", "Снеки", "Фрукты")

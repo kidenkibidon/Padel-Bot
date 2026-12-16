@@ -2,7 +2,7 @@ import unittest
 from itertools import combinations
 
 from core import RuleError
-from format_rounds import americano, encounter, fixed_pairs, king_next, king_places, pair, teams_of
+from format_rounds import americano, encounter, fixed_pairs, king_next, king_places, king_rotating, KING_FIXED_LABEL, pair, teams_of
 import test_bot
 
 
@@ -94,7 +94,7 @@ class FormatFlowTests(unittest.TestCase):
         self.assertEqual(self.s.results(e),{1:1,2:1,3:3,4:3})
 
     def test_king_rejects_ties_and_finalizes_top_court(self):
-        e=self.event("Король корта")
+        e=self.event(KING_FIXED_LABEL)
         m=scored(["p:1","p:2"],["p:3","p:4"],1,1)
         with self.assertRaisesRegex(RuleError,"победитель"):
             self.s.live_save_round(999,e,1,[m],0)
@@ -103,6 +103,52 @@ class FormatFlowTests(unittest.TestCase):
         self.s.live_finalize(999,e,2)
         self.assertEqual(self.s.results(e),{1:2,2:2,3:1,4:1})
         self.assertGreater(self.s.rating_profile(3)["last_delta"],0)
+
+    def test_king_opening_seed_separates_player_levels(self):
+        levels = {letter: value for letter,value in
+                  zip("ABCDEFGHIJKL",[2.4,4.9,1.9,3.5,4.3,2.2,3.1,1.7,4.0,2.6,1.2,1.4])}
+        start = king_rotating([], levels)
+        self.assertEqual([(m["a"],m["b"]) for m in start],
+                         [(["B","D"],["E","I"]), (["G","F"],["J","A"]), (["C","K"],["H","L"])])
+
+    def test_king_rotating_groups_move_then_split(self):
+        first = [scored(["A","B"],["C","D"],9,12),
+                 scored(["E","F"],["G","H"],12,9),
+                 scored(["I","J"],["K","L"],12,9)]
+        ratings = {x:2 for m in first for x in m["a"]+m["b"]}
+        result = king_rotating([dict(matches=first)],ratings)
+        self.assertEqual([set(m["a"]+m["b"]) for m in result],
+                         [set("CDEF"),set("ABIJ"),set("GHKL")])
+        self.assertFalse(teams_of(first) & teams_of(result))
+
+    def test_king_rotating_generates_first_and_second_round_in_admin(self):
+        t=self.t; e=self.event("Король корта")
+        t.repeat_click(f"lr_open:{e}:1")
+        t.repeat_click(t.repeat_buttons()["Предложить пары"])
+        t.repeat_click(t.repeat_buttons()["Корт 1: счёт"])
+        t.repeat_text("12:9")
+        t.repeat_click(t.repeat_buttons()["Проверить раунд"])
+        t.repeat_click(t.repeat_buttons()["Сохранить и дальше"])
+        t.repeat_click(t.repeat_buttons()["Предложить пары"])
+        second=self.s.session(999)["matches"]
+        self.assertFalse(teams_of(self.s.live_rounds(e)["rounds"][0]["matches"]) & teams_of(second))
+        self.s.live_save_round(999,e,2,[dict(second[0],score_a=1,score_b=0)],1)
+        self.s.live_finalize(999,e,2)
+        self.assertEqual(min(self.s.results(e).values()),1)
+
+    def test_legacy_king_with_saved_round_keeps_fixed_format_and_scores(self):
+        e=self.event("Король корта")
+        m=scored(["p:1","p:2"],["p:3","p:4"],12,9)
+        self.s.live_save_round(999,e,1,[m],0)
+        with self.s.db() as c:
+            c.execute("DELETE FROM settings WHERE key='king_modes_v1'")
+        self.s.init_live_rounds()
+        self.assertEqual(self.s.event(e)["format"],KING_FIXED_LABEL)
+        self.assertEqual(self.s.live_rounds(e)["rounds"][0]["matches"],[m])
+        new_e=self.event("Король корта")
+        self.s.live_save_round(999,new_e,1,[m],0)
+        self.s.init_live_rounds()
+        self.assertEqual(self.s.event(new_e)["format"],"Король корта")
 
     def test_match_accepts_set_result_not_rally_score(self):
         e=self.event("Матчи")

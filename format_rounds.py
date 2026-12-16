@@ -2,11 +2,16 @@
 from collections import Counter
 from itertools import product
 
+KING_FORMATS = ("king", "king_fixed")
+KING_FIXED_LABEL = "Король корта · фикс-пары"
+
 
 def format_kind(event):
     name = (event.get("format") or "").strip().casefold()
     if name in ("парные", "фикс пары", "team americano", "fixed pairs"):
         return "fixed"
+    if name in (KING_FIXED_LABEL.casefold(), "король корта фикс пары", "king of the court fixed pairs"):
+        return "king_fixed"
     if name in ("король корта", "king of the court"):
         return "king"
     if name in ("матчи", "match", "matches"):
@@ -20,7 +25,7 @@ def format_kind(event):
 
 
 def minimum_rounds(event):
-    return 1 if format_kind(event) in ("fixed", "king", "match") else 5
+    return 1 if format_kind(event) in ("fixed", *KING_FORMATS, "match") else 5
 
 
 def pair(team):
@@ -119,6 +124,25 @@ def king_next(last):
     return [match(winners[0] if i == 0 else losers[i-1],
                   losers[-1] if i == n-1 else winners[i+1])
             for i in range(n)]
+
+
+def king_rotating(rounds, ratings):
+    if not rounds:
+        ranked = sorted(ratings, key=lambda ref: (-ratings[ref], ref))
+        return [match((a,d),(b,c)) for a,b,c,d in
+                (ranked[i:i+4] for i in range(0,len(ranked),4))]
+    history = Counter(pair(m[side]) for rd in rounds for m in rd["matches"] for side in ("a", "b"))
+    out = []
+    for m in king_next(rounds[-1]["matches"]):
+        a,b = m["a"]
+        c,d = m["b"]
+        options = [((a,c),(b,d)), ((a,d),(b,c))]
+        teams = min(options, key=lambda sides: (
+            sum(history[pair(t)] for t in sides),
+            abs(sum(ratings[x] for x in sides[0]) - sum(ratings[x] for x in sides[1])),
+            sides))
+        out.append(match(*teams))
+    return out
 
 
 def king_places(last):
