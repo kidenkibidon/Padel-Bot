@@ -250,18 +250,21 @@ class LiveRounds:
             normalized.append(dict(a=a,b=b,score_a=x,score_b=y))
         return normalized
 
-    def live_save_round(self,actor,eid,round_no,matches,expected_revision,*,auto_roster=None):
+    def live_save_round(self,actor,eid,round_no,matches,expected_revision,*,auto_roster=None,expected_confirmed=None):
         from core import RuleError
         with self.db() as c:
             data = self._live_edit(c,eid,expected_revision)
-            if auto_roster is not None:
+            if auto_roster is not None or expected_confirmed is not None:
                 expected = {f"p:{uid}" for uid in self._live_confirmed(c,eid)}
                 expected.update(f"g:{r[0]}" for r in c.execute(
                     "SELECT id FROM live_round_guests WHERE event_id=? AND signed_up=1",(eid,)))
-                used = {ref for m in matches for ref in m["a"]+m["b"]}
-                if set(auto_roster) != expected or used != expected:
-                    from core import RuleError
+                check = auto_roster if auto_roster is not None else expected_confirmed
+                if (set(check) != expected or auto_roster is not None and
+                        {ref for m in matches for ref in m["a"]+m["b"]} != expected):
                     raise RuleError(tr('Состав изменился. Откройте следующий раунд и распределите заново.'))
+            if (expected_confirmed is not None and self._event(c,eid)["status"] == "completed"
+                    and type(round_no) is int and round_no > len(data["rounds"])):
+                raise RuleError(tr('Турнир уже завершён или отменён.'))
             if type(round_no) is not int or not 1 <= round_no <= min(60,len(data["rounds"])+1):
                 raise RuleError(tr('Сохраняйте раунды по порядку; максимум 60.'))
             allowed = {f"p:{uid}" for uid in self._live_confirmed(c,eid)} | {f"g:{row['id']}" for row in data["guests"]}
