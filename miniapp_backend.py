@@ -1,0 +1,230 @@
+"""Read-only Telegram Mini App transport backed by the running bot's SQLite store."""
+import hashlib
+import hmac
+import json
+import logging
+import re
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+LOG = logging.getLogger("padel")
+MAX_INIT_AGE = 7200
+MAX_INIT_BYTES = 8192
+ASSETS = {
+    "/miniapp/": ("index.html", "text/html; charset=utf-8"),
+    "/miniapp/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/miniapp/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+BOOTSTRAP = "/miniapp/api/bootstrap"
+
+
+def telegram_user(init_data, token, now=None):
+    """Validate the official Bot API initData HMAC; never trust initDataUnsafe."""
+    if not init_data or len(init_data) > MAX_INIT_BYTES or not init_data.isascii():
+        return None
+    if re.search(r"%(?![0-9a-fA-F]{2})", init_data):
+        return None
+    try:
+        pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=True,
+                          errors="strict", max_num_fields=32)
+        fields = dict(pairs)
+        if len(pairs) != len(fields) or any(
+            not re.fullmatch(r"[A-Za-z0-9_]+", k) or "\n" in value or "\r" in value
+            for k, value in pairs
+        ):
+            return None
+        received = fields.pop("hash", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", received):
+            return None
+        check = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+        key = hmac.digest(b"WebAppData", token.encode(), "sha256")
+        expected = hmac.new(key, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(received, expected):
+            return None
+        timestamp = fields.get("auth_date", "")
+        if not re.fullmatch(r"[0-9]{1,12}", timestamp):
+            return None
+        age = (time.time() if now is None else now) - int(timestamp)
+        if not -30 <= age <= MAX_INIT_AGE:
+            return None
+        user = json.loads(fields.get("user", "{}"))
+        uid = user.get("id") if isinstance(user, dict) else None
+        if type(uid) is int and 0 < uid < (1 << 52):
+            return uid
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    return None
+
+
+def menu_url(explicit, render_origin):
+    """Resolve the launch URL using deployment settings, never the request Host."""
+    value = (explicit or render_origin or "").strip()
+    if not value or any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in value):
+        return None
+    try:
+        url = urlsplit(value)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.password is not None or url.port not in (None, 443)
+                or url.query or url.fragment or url.path not in ("", "/", "/miniapp", "/miniapp/")
+                or not re.fullmatch(r"[a-zA-Z0-9.-]+", url.hostname)):
+            return None
+    except ValueError:
+        return None
+    return f"https://{url.netloc}/miniapp/"
+
+
+def sync_menu(api, url):
+    """Configure only the default private-chat menu; keep unrelated Web Apps intact."""
+    if not url:
+        return "disabled"
+    desired = {"type": "web_app", "text": "Padel Escape", "web_app": {"url": url}}
+    existing = api.call("getChatMenuButton")
+    if not isinstance(existing, dict):
+        return "unverified"
+    kind = existing.get("type")
+    if kind == "web_app":
+        return "verified" if existing.get("web_app", {}).get("url") == url else "preserved"
+    if kind not in ("default", "commands"):
+        return "preserved"
+    if api.call("setChatMenuButton", menu_button=desired) is not True:
+        return "unverified"
+    live = api.call("getChatMenuButton")
+    return "verified" if (isinstance(live, dict) and live.get("type") == "web_app"
+                          and live.get("web_app", {}).get("url") == url) else "unverified"
+
+
+def sync_menu_background(api, url):
+    if not url:
+        return
+    def run():
+        try:
+            LOG.info("Mini App Telegram menu: %s", sync_menu(api, url))
+        except Exception:
+            # Never log the bot token, raw upstream request, or signed Telegram initData.
+            LOG.warning("Mini App Telegram menu could not be verified")
+    threading.Thread(target=run, daemon=True, name="miniapp-menu").start()
+
+
+def _active_member(member):
+    if not isinstance(member, dict):
+        return False
+    status = member.get("status")
+    return status in ("member", "administrator", "creator") or (
+        status == "restricted" and member.get("is_member") is True)
+
+
+def _name(row):
+    display = (row.get("nickname") or row.get("display") or "").strip()
+    # Store can fall back to the numeric Telegram ID if no display name exists.
+    return (display.replace("@", "＠")[:40] if display and display != str(row["id"])
+            else "Игрок")
+
+
+class MiniApp:
+    def __init__(self, app, token, formats, asset_dir=None, now=None):
+        self.app = app
+        self.token = token
+        self.formats = tuple(formats)
+        self.asset_dir = Path(asset_dir or (Path(__file__).resolve().parent / "miniapp"))
+        self.now = now
+        self.capacity = threading.BoundedSemaphore(8)
+
+    def assets_ready(self):
+        return all((self.asset_dir / name).is_file() for name, _ in ASSETS.values())
+
+    @staticmethod
+    def _reply(handler, code, body, mime, head=False, asset=False):
+        handler.send_response(code)
+        handler.send_header("Content-Type", mime)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("Referrer-Policy", "no-referrer")
+        if asset:
+            handler.send_header("Content-Security-Policy",
+                                "default-src 'none'; script-src 'self' https://telegram.org; "
+                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                "connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                                "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org")
+        handler.end_headers()
+        if not head and body:
+            handler.wfile.write(body)
+
+    def _json(self, handler, code, payload, head):
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        self._reply(handler, code, data, "application/json; charset=utf-8", head)
+
+    def _payload(self, uid):
+        store = self.app.s
+        rows = sorted(store.admin_player_roster(),
+                      key=lambda row: (row["rank"] is None, row["rank"] or 0,
+                                       _name(row).casefold(), row["id"]))
+        players = [
+            {"name": _name(row), "level": row.get("level"), "rating": row["rating"],
+             "rank": row["rank"], "verified": bool(row["verified"])}
+            for row in rows
+        ]
+        tournaments = []
+        for event in store.events():
+            if (event["status"] not in ("published", "closed", "completed")
+                    or not (event.get("roster_msg") or event.get("photo_msg"))):
+                continue
+            fmt = event.get("format") or ""
+            tournaments.append(
+                {"id": event["id"], "title": event.get("title") or fmt or "Padel Escape",
+                 "format": fmt, "start": int(event["start"] or 0),
+                 "location": event.get("court") or "",
+                 "status": event["status"], "capacity": int(event["capacity"] or 0)}
+            )
+        return {"viewer": {"admin": uid in self.app.admins,
+                           "language": "en" if store.chat_language(uid) == "en" else "ru"},
+                "players": players, "formats": list(self.formats), "tournaments": tournaments}
+
+    def handle(self, handler, head=False):
+        route, sep, query = handler.path.partition("?")
+        if route == "/miniapp" and not sep:
+            handler.send_response(308)
+            handler.send_header("Location", "/miniapp/")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return True
+        if route in ASSETS:
+            name, mime = ASSETS[route]
+            try:
+                body = (self.asset_dir / name).read_bytes()
+            except OSError:
+                handler.send_error(404)
+                return True
+            self._reply(handler, 200, body, mime, head, asset=True)
+            return True
+        if route != BOOTSTRAP:
+            return False
+        if sep:
+            self._json(handler, 400, {"error": "invalid_request"}, head)
+            return True
+        headers = handler.headers.get_all("Authorization", [])
+        auth = headers[0] if len(headers) == 1 else ""
+        uid = telegram_user(auth[4:], self.token, self.now() if self.now else None) if auth.startswith("tma ") else None
+        if uid is None:
+            self._json(handler, 401, {"error": "telegram_auth_required"}, head)
+            return True
+        if not self.capacity.acquire(blocking=False):
+            self._json(handler, 503, {"error": "temporarily_unavailable"}, head)
+            return True
+        try:
+            try:
+                group = self.app.group_id()
+                member = self.app.api.call("getChatMember", chat_id=group, user_id=uid)
+                if not _active_member(member):
+                    status, payload = 403, {"error": "group_membership_required"}
+                else:
+                    status, payload = 200, self._payload(uid)
+            except Exception:
+                LOG.warning("Mini App data request unavailable")
+                status, payload = 503, {"error": "temporarily_unavailable"}
+            self._json(handler, status, payload, head)
+        finally:
+            self.capacity.release()
+        return True

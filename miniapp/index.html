@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<title>Padel Escape</title>
+<link rel="stylesheet" href="/miniapp/style.css">
+<script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/miniapp/app.js"></script>
+</head>
+<body>
+<main class="app" id="app">
+  <header class="hero">
+    <svg class="court" aria-hidden="true" viewBox="0 0 260 200" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <g stroke="currentColor" vector-effect="non-scaling-stroke" transform="translate(110 28) rotate(28)">
+        <rect width="130" height="210"/>
+        <path d="M0 53h130M0 105h130M0 157h130M65 53v104M0 109h130"/>
+        <circle cx="74" cy="84" r="5" fill="#caefdf" stroke="none"/>
+      </g>
+    </svg>
+    <div class="brand"><span class="mark" aria-hidden="true"></span> PADEL ESCAPE</div>
+    <div class="eyebrow">DUBAI · COURT EDITION</div>
+    <h1 id="headline">Матч-центр</h1>
+    <p id="subtitle">Турниры, игроки и клубный рейтинг.</p>
+  </header>
+  <section class="notice" id="notice" aria-labelledby="notice-title">
+    <h2 id="notice-title" role="status" aria-live="polite">Подключаемся к боту…</h2>
+    <p id="notice-detail"></p>
+    <button type="button" id="retry" hidden>Повторить</button>
+    <noscript>Для Mini App нужен JavaScript.</noscript>
+  </section>
+  <div id="content" hidden>
+    <nav class="switcher" aria-label="Разделы" id="sections">
+      <button type="button" id="show-events" aria-controls="events" aria-pressed="true">Турниры</button>
+      <button type="button" id="show-players" aria-controls="players" aria-pressed="false">Игроки</button>
+    </nav>
+    <section id="events" aria-labelledby="events-title">
+      <div class="section-head"><h2 id="events-title">Турниры</h2><output id="event-count" aria-live="polite"></output></div>
+      <label class="field" for="format"><span id="format-label">Формат</span><select id="format"></select></label>
+      <ul class="events-list" id="event-list"></ul>
+      <p class="empty" id="events-empty" hidden></p>
+      <p id="organizer" class="organizer" hidden></p>
+    </section>
+    <section id="players" aria-labelledby="players-title" hidden>
+      <div class="section-head"><h2 id="players-title">Игроки</h2><output id="player-count" aria-live="polite"></output></div>
+      <div class="fields">
+        <label class="field" for="search"><span id="search-label">Поиск по имени</span><input type="search" id="search" maxlength="80" enterkeyhint="search" autocomplete="off"></label>
+        <label class="field level-field" for="level"><span id="level-label">Уровень</span><select id="level"></select></label>
+      </div>
+      <table id="rank-table">
+        <thead><tr><th scope="col" id="rank-title">Место</th><th scope="col" id="name-title">Игрок</th><th scope="col" id="rating-title">Рейтинг</th></tr></thead>
+        <tbody id="player-list"></tbody>
+      </table>
+      <p class="empty" id="players-empty" hidden></p>
+    </section>
+  </div>
+  <footer><span>PADEL ESCAPE</span><span>DUBAI / AE</span></footer>
+</main>
+</body>
+</html>

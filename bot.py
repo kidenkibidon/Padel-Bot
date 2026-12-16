@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from miniapp_backend import MiniApp, menu_url, sync_menu_background
 from scoring import validate_scores
 from i18n import tr, trf, using_language, language, russian, format_label, included_label, local_keyboard, queued_text
 from moderation import ModerationUI
@@ -1472,6 +1473,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         if cmd == "/start":
             args = text.split(maxsplit=1)
+            if len(args) == 2 and args[1] == "miniadmin":
+                self.admin(uid)
+                self.admin_menu(uid)
+                return
             if len(args) == 2 and re.fullmatch(r"en_[1-9][0-9]{0,17}", args[1]):
                 with using_language("en"):
                     try:
@@ -2350,13 +2355,15 @@ def load_env(path):
 
 
 
-def start_health_server():
-    """Expose a minimal HTTP endpoint only when the host supplies PORT."""
+def start_health_server(miniapp=None):
+    """Serve health independently of the optional Mini App on the host port."""
     port = os.environ.get("PORT")
     if not port:
         return None
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if miniapp is not None and miniapp.handle(self):
+                return
             if self.path not in ("/", "/health"):
                 self.send_error(404)
                 return
@@ -2368,6 +2375,8 @@ def start_health_server():
             self.wfile.write(body)
 
         def do_HEAD(self):
+            if miniapp is not None and miniapp.handle(self, head=True):
+                return
             self.send_response(200 if self.path in ("/", "/health") else 404)
             self.end_headers()
 
@@ -2481,7 +2490,11 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    health_server = start_health_server()
+    miniapp = MiniApp(app, token, FORMATS)
+    health_server = start_health_server(miniapp)
+    if health_server is not None and miniapp.assets_ready():
+        sync_menu_background(api, menu_url(os.environ.get("MINI_APP_URL"),
+                                         os.environ.get("RENDER_EXTERNAL_URL")))
     LOG.info("Bot started: @%s", info["username"])
     last_refresh = 0
     last_backup = 0
