@@ -554,6 +554,11 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         for table in ("event_results", "rating_history"):
             if c.execute(f"SELECT 1 FROM {table} WHERE event_id=? LIMIT 1", (eid,)).fetchone():
                 raise RuleError(tr('Нельзя удалить турнир с начисленным рейтингом.'))
+        if c.execute("SELECT 1 FROM live_round_state WHERE event_id=? AND finalized_revision IS NOT NULL",
+                     (eid,)).fetchone():
+            raise RuleError(tr('Нельзя удалить турнир с начисленным рейтингом.'))
+        if e["status"] == "trash" and c.execute("SELECT 1 FROM entries WHERE event_id=?", (eid,)).fetchone():
+            raise RuleError(tr('Нельзя удалить турнир с записями игроков.'))
         if e["status"] == "cancelled" and e["dirty"] and (e["roster_msg"] or e["photo_msg"]):
             raise RuleError(tr('Сначала дождитесь обновления карточки отменённого турнира в группе.'))
         # Retain recorded payment amounts in the admin audit trail, not in the
