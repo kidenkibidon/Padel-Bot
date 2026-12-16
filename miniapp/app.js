@@ -223,6 +223,39 @@
     en: {open:"Scores and rounds",close:"Close scoreboard",loading:"Loading scores…",none:"No scores have been saved yet.",standings:"Current standings",round:"Round",court:"Court",refresh:"Refresh",next:"Next round",edit:"Edit",shuffle:"Reshuffle",add:"Add court",remove:"Remove court",cancel:"Cancel",save:"Save scores",saved:"Scores saved.",final:"Finalize and update ratings",recalc:"Recalculate ratings",finalCheck:"Confirm the results and recalculate ratings?",finalized:"Results are included in the ratings.",dirty:"Scores were edited. Confirm the results again to update the ratings.",scoreA:"Team A score",scoreB:"Team B score",teamA:"Team A",teamB:"Team B",choose:"Player",confirmed:"Confirmed",bench:"Not on court this round",notEnough:"An automatic draw needs four players per court. Wait for more registrations or choose the teams manually.",fixedHint:"Teams stay fixed where the format requires it.",discard:"Replace the draft teams and clear all scores in this form? The saved round won't change until you press Save.",change:"The roster or rounds have changed. Refresh and reopen the round.",invalid:"Check teams and scores: four unique players per court, with no player on two courts.",failure:"Could not update the score. Please try again.",scoreTotal:"Required total points",unchanged:"No different draw is available without changing the format rules."}
   };
   const scores = () => scoreWords[language];
+  const organizerWords = {
+    ru: {
+      start:"Начать турнир",end:"Завершить турнир",startAsk:"Начать турнир и закрыть регистрацию?",
+      endAsk:"Завершить игру? Начисление рейтинга подтверждается отдельно.",
+      started:"Турнир начался.",ended:"Турнир завершён.",
+      roster:"Состав и замены",back:"Назад к счёту",title:"Состав турнира",
+      current:"Участники",held:"Место удерживается",out:"Кого заменить",none:"В составе пока нет игроков.",
+      paymentHelp:"Отметьте отдельную оплату нового игрока в Telegram. Если его ещё нет в списке, откройте «Заменить игрока» в боте и введите код нового игрока.",
+      choose:"Выберите игрока",search:"Имя, ник, @username или код",results:"Кандидаты на замену",
+      noResults:"Подходящих игроков нет.",type:"Введите имя или код, чтобы найти игрока.",
+      selectFirst:"Сначала выберите, кто выходит из состава.",selected:"На замену",
+      preview:"Проверить замену",apply:"Подтвердить замену",change:"Изменить выбор",
+      outgoing:"Вместо",incoming:"Входит",replaced:"Состав обновлён.",
+      stale:"Состав изменился. Снова выберите игроков и подтвердите замену.",
+      failed:"Не удалось обновить состав. Попробуйте ещё раз."
+    },
+    en: {
+      start:"Start tournament",end:"End tournament",startAsk:"Start the tournament and close registration?",
+      endAsk:"End play? Rating updates are confirmed separately.",
+      started:"Tournament started.",ended:"Tournament ended.",
+      roster:"Roster & substitutions",back:"Back to scores",title:"Tournament roster",
+      current:"Participants",held:"Spot held",out:"Player to replace",none:"No confirmed players yet.",
+      paymentHelp:"Confirm the replacement player’s own payment in Telegram. If they are not listed, open Replace player in the bot and enter their player code.",
+      choose:"Select a player",search:"Name, nickname, @username or code",results:"Available replacements",
+      noResults:"No matching players.",type:"Enter a name or a code to find a player.",
+      selectFirst:"Select the outgoing player first.",selected:"Replacement",
+      preview:"Review substitution",apply:"Confirm substitution",change:"Edit selection",
+      outgoing:"Outgoing",incoming:"Incoming",replaced:"Roster updated.",
+      stale:"The roster changed. Select the players and confirm again.",
+      failed:"Could not update the roster. Try again."
+    }
+  };
+  const organizer = () => organizerWords[language];
   const makeButton = (label, fn, klass="score-button") => {
     const b = create("button",klass,label);
     b.type="button";
@@ -233,6 +266,10 @@
   function closeScores() {
     if (!opened) return;
     clearInterval(opened.timer);
+    if (opened.org) {
+      clearTimeout(opened.org.searchTimer);
+      if (opened.org.request) opened.org.request.abort();
+    }
     opened.panel.hidden = true;
     opened.button.textContent = scores().open;
     opened.button.setAttribute("aria-expanded","false");
@@ -262,7 +299,7 @@
     return clean(err?.message) || scores().failure;
   }
   async function refreshScores(state, quiet=false) {
-    if (state.busy || opened!==state || state.form) return;
+    if (state.busy || opened!==state || state.form || state.org) return;
     state.busy=true;
     if (!quiet) literal(state.notice,scores().loading);
     try {
@@ -272,6 +309,7 @@
       if (state.signature!==signature || !quiet) {
         state.board=value;
         state.signature=signature;
+        updateScorePhase(state,value.phase);
         renderScoreBoard(state);
       }
       if (!quiet) literal(state.notice,"");
@@ -286,7 +324,11 @@
     panel.id="score-"+event.id+(card.className.includes("calendar-event")?"-calendar":"");
     panel.hidden=true;
     const button = makeButton(scores().open,()=>{
-      if (opened?.id===event.id) {closeScores();return;}
+      if (opened?.id===event.id) {
+        closeScores();
+        if (selectedTab==="calendar") renderCalendar();
+        return;
+      }
       closeScores();
       const notice=create("p","score-notice",scores().loading);
       notice.setAttribute("role","status");
@@ -295,7 +337,7 @@
       panel.hidden=false;
       button.textContent=scores().close;
       button.setAttribute("aria-expanded","true");
-      const state={id:event.id,panel,button,notice,content};
+      const state={id:event.id,card,panel,button,notice,content};
       opened=state;
       state.timer=setInterval(()=>{ if(!document.hidden) void refreshScores(state,true); },20000+Math.floor(Math.random()*8000));
       void refreshScores(state);
@@ -304,12 +346,32 @@
     button.setAttribute("aria-expanded","false");
     card.append(button,panel);
   }
+  function updateScorePhase(state, phase) {
+    if (!["scheduled","live","pending","completed"].includes(phase)) return;
+    const event=asList(data?.tournaments).find(e=>e.id===state.id);
+    if (event) event.phase=phase;
+    if (!state.card) return;
+    const badge=Array.from(state.card.children).find(node=>String(node.className).split(" ").some(token=>token==="phase-pill"||token==="state"));
+    if (badge) {
+      badge.className="phase-pill phase-"+phase;
+      literal(badge,calendarWords[language][phase]);
+    }
+  }
+  function lifecycleAction(state, action) {
+    if (state.busy) return;
+    const prompt=action==="start"?organizer().startAsk:organizer().endAsk;
+    if (window.confirm(prompt)) void submitScoreChange(state,{action});
+  }
   function renderScoreBoard(state) {
     const board=state.board;
     if (!board) return;
     const out=[];
     const actions=create("div","score-actions");
     actions.append(makeButton(scores().refresh,()=>void refreshScores(state)));
+    const life=board.edit;
+    if (life?.can_start) actions.append(makeButton(organizer().start,()=>lifecycleAction(state,"start"),"score-button lifecycle-primary"));
+    if (life?.can_end) actions.append(makeButton(organizer().end,()=>lifecycleAction(state,"end"),"score-button lifecycle-end"));
+    if (life && life.can_roster!==false) actions.append(makeButton(organizer().roster,()=>void openOrganizer(state)));
     if (board.edit && board.edit.can_add) {
       actions.append(makeButton(scores().next,()=>void openScoreForm(state,board.rounds.length+1)));
     }
@@ -360,12 +422,242 @@
       }
       out.push(table);
     }
-    if (board.edit?.can_finalize && (!board.finalized || board.dirty)) {
+    if (board.edit?.can_finalize && (!board.finalized || board.dirty)
+        && (board.finalized || board.phase==="pending" || typeof board.edit.can_end!=="boolean")) {
       out.push(makeButton(board.finalized?scores().recalc:scores().final,()=>{
         if (window.confirm(scores().finalCheck)) void submitScoreChange(state,{action:"finalize"});
       }));
     }
     state.content.replaceChildren(...out);
+  }
+  function validRoster(body) {
+    return body && Array.isArray(body.players) && Array.isArray(body.candidates);
+  }
+  function rosterLabel(row) {
+    return [clean(row?.name),clean(row?.code),clean(row?.level)].filter(Boolean).join(" · ");
+  }
+  async function organizerRequest(id, body=null, query="", external=null) {
+    const controller=external||new AbortController();
+    const timer=setTimeout(()=>controller.abort(),25000);
+    try {
+      const headers={Authorization:"tma "+clean(tg?.initData),Accept:"application/json"};
+      if (body) headers["Content-Type"]="application/json";
+      const params=new URLSearchParams({event_id:String(id)});
+      if (query) params.set("query",query);
+      const url="/miniapp/api/roster"+(body?"":"?"+params.toString());
+      const response=await fetch(url,{
+        method:body?"POST":"GET",body:body?JSON.stringify({event_id:id,...body}):undefined,
+        headers,cache:"no-store",credentials:"omit",redirect:"error",signal:controller.signal
+      });
+      const value=await response.json();
+      if (!response.ok) throw value;
+      return value;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function organizerActive(state,org) { return opened===state && state.org===org; }
+  async function openOrganizer(state) {
+    if (state.busy || !state.board?.edit || state.org || !data?.viewer?.admin) return;
+    const org={out:"",incoming:null,query:"",candidates:[],busy:false,message:"",preview:null,request:null};
+    state.org=org;
+    literal(state.notice,"");
+    await loadOrganizer(state,org);
+  }
+  function closeOrganizer(state,org) {
+    if (!organizerActive(state,org) || org.busy) return;
+    clearTimeout(org.searchTimer);
+    if (org.request) org.request.abort();
+    state.org=null;
+    renderScoreBoard(state);
+    void refreshScores(state,true);
+  }
+  async function loadOrganizer(state,org,clear=false) {
+    if (!organizerActive(state,org)) return;
+    org.busy=true;
+    renderOrganizer(state,org);
+    try {
+      const value=await organizerRequest(state.id);
+      if (!organizerActive(state,org)) return;
+      if (!validRoster(value)) throw new Error("Unexpected roster response");
+      org.data=value;
+      if (clear) {
+        org.out=""; org.incoming=null; org.preview=null; org.query=""; org.candidates=[];
+      }
+    } catch (err) {
+      if (organizerActive(state,org)) org.message=clean(err?.message)||organizer().failed;
+    } finally {
+      org.busy=false;
+      if (organizerActive(state,org)) renderOrganizer(state,org);
+    }
+  }
+  function renderOrganizerCandidates(state,org) {
+    if (!organizerActive(state,org) || !org.results) return;
+    const words=organizer();
+    const heading=create("h5","",words.results);
+    const choices=asList(org.candidates).filter(row=>clean(row.ref)).map(row=>{
+      const button=makeButton(rosterLabel(row)||words.choose,()=>{
+        if (org.busy) return;
+        org.incoming=row;
+        renderOrganizerCandidates(state,org);
+      },"score-button organizer-option");
+      button.setAttribute("aria-pressed",String(row.ref===org.incoming?.ref));
+      button.disabled=org.busy;
+      return button;
+    });
+    const stateNote=org.searching?scores().loading:org.searchError||
+      (!clean(org.query)?words.type:choices.length?"":words.noResults);
+    const status=create("p","score-meta organizer-status",stateNote);
+    status.setAttribute("role","status");
+    const preview=org.previewButton;
+    if (preview) preview.disabled=org.busy||!org.out||!org.incoming;
+    const selected=org.incoming?create("p","score-meta",words.selected+": "+rosterLabel(org.incoming)):null;
+    org.results.replaceChildren(...[heading,status,...choices,selected].filter(Boolean));
+  }
+  async function searchOrganizer(state,org) {
+    const query=clean(org.query);
+    if (!organizerActive(state,org)||!query||org.busy) return;
+    const request=new AbortController();
+    org.request=request;
+    try {
+      const value=await organizerRequest(state.id,null,query,request);
+      if (!organizerActive(state,org)||org.request!==request||clean(org.query)!==query) return;
+      if (!validRoster(value)) throw new Error("Unexpected roster response");
+      org.candidates=value.candidates;
+    } catch (err) {
+      if (!request.signal.aborted && organizerActive(state,org) && org.request===request)
+        org.searchError=clean(err?.message)||organizer().failed;
+    } finally {
+      if (organizerActive(state,org) && org.request===request) {
+        org.request=null;
+        org.searching=false;
+        renderOrganizerCandidates(state,org);
+      }
+    }
+  }
+  function organizerInputChanged(state,org,input) {
+    clearTimeout(org.searchTimer);
+    if (org.request) org.request.abort();
+    org.request=null;
+    org.query=input.value;
+    org.candidates=[];
+    org.incoming=null;
+    org.searchError="";
+    org.searching=!!clean(org.query);
+    renderOrganizerCandidates(state,org);
+    if (org.searching) org.searchTimer=setTimeout(()=>void searchOrganizer(state,org),300);
+  }
+  function renderOrganizer(state,org) {
+    if (!organizerActive(state,org)) return;
+    const words=organizer(), block=create("section","round-card organizer-panel");
+    const bar=create("div","score-actions");
+    const back=makeButton(words.back,()=>closeOrganizer(state,org));
+    back.disabled=org.busy;
+    bar.append(create("h4","",words.title),back);
+    block.append(bar);
+    const notice=create("p","score-meta",org.busy?scores().loading:org.message);
+    notice.setAttribute("role","status");
+    block.append(notice);
+    const board=org.data;
+    if (!board) {
+      if (!org.busy) block.append(makeButton(copy().retry,()=>void loadOrganizer(state,org)));
+      state.content.replaceChildren(block);
+      return;
+    }
+    const players=asList(board.players);
+    const roster=create("ul","organizer-roster");
+    players.forEach(row=>{
+      const item=create("li","",rosterLabel(row)||"—");
+      if (row.status==="held") item.append(create("span","organizer-held",words.held));
+      roster.append(item);
+    });
+    block.append(create("h5","",words.current),players.length?roster:create("p","score-meta",words.none));
+    if (board.can_substitute && board.substitution_help==="strict_payment_in_telegram")
+      block.append(create("p","score-meta",words.paymentHelp));
+    if (org.preview) {
+      const panel=create("div","organizer-confirm");
+      panel.append(create("h5","",words.preview),
+        create("p","score-meta",words.outgoing+": "+rosterLabel(org.preview.outgoing)),
+        create("p","score-meta",words.incoming+": "+rosterLabel(org.preview.incoming)));
+      const confirm=makeButton(words.apply,()=>void submitOrganizer(state,org,true),"score-button lifecycle-primary");
+      const cancel=makeButton(words.change,()=>{
+        org.preview=null;org.message="";renderOrganizer(state,org);
+      });
+      confirm.disabled=org.busy;
+      cancel.disabled=org.busy;
+      panel.append(confirm,cancel);
+      block.append(panel);
+    } else if (board.can_substitute===true) {
+      const options=players.filter(row=>row.replaceable===true && clean(row.ref));
+      const outgoing=create("label","field");
+      const select=create("select");
+      putOptions(select,options.map(row=>row.ref),words.choose,
+        ref=>rosterLabel(options.find(row=>row.ref===ref)));
+      select.value=org.out;
+      select.disabled=org.busy||!options.length;
+      select.addEventListener("change",()=>{
+        org.out=select.value;
+        org.message="";
+        if(org.previewButton) org.previewButton.disabled=!org.out||!org.incoming;
+      });
+      outgoing.append(create("span","",words.out),select);
+      const search=create("label","field");
+      const input=create("input");
+      input.type="search";
+      input.maxLength=80;
+      input.autocomplete="off";
+      input.enterKeyHint="search";
+      input.value=org.query;
+      input.disabled=org.busy||!options.length;
+      input.addEventListener("input",()=>organizerInputChanged(state,org,input));
+      search.append(create("span","",words.search),input);
+      org.results=create("div","organizer-candidates");
+      org.previewButton=makeButton(words.preview,()=>void submitOrganizer(state,org,false),"score-button lifecycle-primary");
+      block.append(outgoing,search,org.results,org.previewButton);
+      renderOrganizerCandidates(state,org);
+    }
+    state.content.replaceChildren(block);
+  }
+  async function submitOrganizer(state,org,apply) {
+    if (!organizerActive(state,org)||org.busy||!org.out||!org.incoming
+        ||(apply&&!org.preview?.expected)) return;
+    clearTimeout(org.searchTimer);
+    if (org.request) org.request.abort();
+    org.request=null;
+    org.searching=false;
+    org.busy=true;
+    org.message="";
+    renderOrganizer(state,org);
+    let stale=false;
+    try {
+      const body={action:apply?"substitute":"preview",outgoing_ref:org.out,incoming_ref:org.incoming.ref};
+      if (apply) body.expected=org.preview.expected;
+      const value=await organizerRequest(state.id,body);
+      if (!organizerActive(state,org)) return;
+      if (apply) {
+        if (!validRoster(value)) throw new Error("Unexpected roster response");
+        org.data=value;
+        org.preview=null;
+        org.out=""; org.incoming=null; org.query=""; org.candidates=[];
+        org.message=organizer().replaced;
+      } else {
+        if (!clean(value?.expected)||!value.outgoing||!value.incoming) throw new Error("Unexpected preview response");
+        org.preview=value;
+      }
+    } catch (err) {
+      if (organizerActive(state,org)) {
+        stale=err?.error==="roster_rule"||err?.error==="roster_changed";
+        org.message=clean(err?.message)||(stale?organizer().stale:organizer().failed);
+      }
+    } finally {
+      org.busy=false;
+      if (organizerActive(state,org)) {
+        if (stale) {
+          org.preview=null;
+          void loadOrganizer(state,org,true);
+        } else renderOrganizer(state,org);
+      }
+    }
   }
   const blankMatch = () => ({a:["",""],b:["",""],score_a:null,score_b:null});
   async function openScoreForm(state, round) {
@@ -493,8 +785,10 @@
       state.board=board;
       state.signature=JSON.stringify(board);
       state.form=null;
+      updateScorePhase(state,board.phase);
       renderScoreBoard(state);
-      literal(state.notice,details.action==="finalize"?scores().finalized:scores().saved);
+      const success={finalize:scores().finalized,start:organizer().started,end:organizer().ended};
+      literal(state.notice,success[details.action]||scores().saved);
     } catch (err) {
       if (opened===state) literal(state.notice,scoreFailure(err));
     } finally {

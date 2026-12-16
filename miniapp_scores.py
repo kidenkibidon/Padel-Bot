@@ -167,6 +167,7 @@ class ScoreBoard:
             if not published_score_event(event):
                 raise ScoreRequestError(404,"score_event_unavailable")
             live = store._live_data(c,eid)
+            live["lifecycle"] = store.live_lifecycle(c,eid)
             names, ratings = {}, {}
             for row in c.execute("""SELECT en.user_id,en.status,
                    COALESCE(NULLIF(u.nickname,''),u.display),COALESCE(pr.rating,u.rating_seed,2.0)
@@ -195,7 +196,10 @@ class ScoreBoard:
 
     def _view(self, eid, event, live, names, ratings, cfg, admin):
         kind = format_kind(event)
-        payload = {"rounds":[{"round":rd["round_no"],"matches":self._teams(rd["matches"],names)}
+        from miniapp_backend import tournament_phase
+        phase = tournament_phase(event,self.app.s.clock(),bool(live["rounds"]),live["lifecycle"])
+        pending = live["lifecycle"] == "pending"
+        payload = {"phase":phase,"rounds":[{"round":rd["round_no"],"matches":self._teams(rd["matches"],names)}
                              for rd in live["rounds"]],
                    "standings":[{"rank":place,"name":names.get(ref,"Игрок"),
                                  "points":live["points"][ref],"games":live["games"][ref]}
@@ -204,7 +208,7 @@ class ScoreBoard:
                    "finalized":live["finalized"],"dirty":live["finalized"] and live["dirty"],
                    "confirmed":len(ratings)}
         target = len(live["rounds"]) + 1
-        if event["status"] in ("published", "closed") and target <= (1 if kind == "match" else 60):
+        if event["status"] in ("published", "closed") and not pending and target <= (1 if kind == "match" else 60):
             proposed, bench = suggest_round(kind, ratings, live["rounds"], target, self._maximum(kind,cfg))
             # This is a read-only view of current signups, not a saved draw.
             # Saved round assignments and scores are never updated by the preview.
@@ -226,7 +230,9 @@ class ScoreBoard:
                 "kind":kind, "courts":self._maximum(kind,cfg),
                 "point_limit":self._point_limit(kind,cfg),
                 "can_finalize":len(live["rounds"])>=minimum_rounds(event),
-                "can_add":event["status"] in ("published","closed") and len(live["rounds"])<(1 if kind=="match" else 60),
+                "can_start":event["status"] in ("published","closed") and not live["lifecycle"] and not live["rounds"],
+                "can_end":event["status"] in ("published","closed") and phase == "live",
+                "can_add":event["status"] in ("published","closed") and not pending and len(live["rounds"])<(1 if kind=="match" else 60),
                 "candidates":selectable,
                 "rounds":[{"round":rd["round_no"],"matches":self._teams(rd["matches"],tokens)}
                           for rd in live["rounds"]]}
@@ -269,6 +275,9 @@ class ScoreBoard:
         roster=self._digest(f"{eid}:"+",".join(sorted(ratings)))
         if body.get("roster")!=roster:
             raise ScoreRequestError(409,"roster_changed")
+        if action in ("start","end"):
+            store.live_transition(actor,eid,action,revision)
+            return self.view(eid,True)
         if action=="finalize":
             store.live_finalize(actor,eid,revision)
             return self.view(eid,True)
@@ -276,7 +285,7 @@ class ScoreBoard:
         maximum = 1 if kind=="match" else 60
         if type(target) is not int or not 1<=target<=min(maximum,len(live["rounds"])+1):
             raise ScoreRequestError(400,"invalid_round")
-        if event["status"]=="completed" and target>len(live["rounds"]):
+        if (event["status"]=="completed" or live["lifecycle"]=="pending") and target>len(live["rounds"]):
             raise ScoreRequestError(409,"invalid_round")
         if action=="suggest":
             variant=body.get("variant",0)

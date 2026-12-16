@@ -38,7 +38,7 @@ class DomainTests(unittest.TestCase):
         self.data = dict(photo="file123", court="Court & Club", format="Mexicano",
                          start=self.now+30*3600, close_at=self.now+29*3600,
                          duration=90, capacity=4, location="https://maps.google.com/?q=1,2",
-                         price=15000, currency="AED", included="Water & balls", levels=["C"])
+                         price=15000, currency="AED", payment_policy="later", included="Water & balls", levels=["C"])
         self.eid = self.s.save_event(999, self.data)
         self.s.publish(999, self.eid)
 
@@ -272,18 +272,19 @@ class DomainTests(unittest.TestCase):
         self.assertIn("<b>Думает</b>", self.app.card_text(e))
         self.assertIn("— Думает", self.app.roster_text(self.eid)[0])
 
-    def test_waitlist_never_reserves_and_stale_buttons_do_not_mutate(self):
+    def test_fifo_waitlist_reserves_and_stale_offer_buttons_do_not_mutate(self):
         self.fill()
         self.s.join(self.eid, 5, "go")
         self.s.join(self.eid, 1, "no")
         self.assertEqual(self.s.entry(self.eid, 5)["status"], "ready")
-        self.assertEqual(self.s.join(self.eid, 7, "go"), "confirmed")
+        self.assertEqual(self.s.join(self.eid, 7, "go"), "ready")
         with self.assertRaises(RuleError):
             self.s.answer_offer(self.eid, 5, 1, True)
         self.assertEqual(self.s.entry(self.eid, 5)["status"], "ready")
-        self.assertFalse([n for n in self.s.vacancy_tasks() if n["active"]])
+        self.assertEqual([n["user_id"] for n in self.s.vacancy_tasks() if n["active"]], [5])
+        self.assertEqual(self.s.join(self.eid, 5, "go"), "confirmed")
 
-    def test_merged_vacancies_notify_once_with_15_then_1_minute_delays(self):
+    def test_multiple_vacancies_each_have_their_own_durable_fifteen_minute_offer(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
         self.now = datetime(2027, 1, 15, 15, tzinfo=ZoneInfo("Asia/Dubai")).timestamp()
@@ -292,23 +293,18 @@ class DomainTests(unittest.TestCase):
             self.s.join(self.eid, uid, "go")
         self.s.join(self.eid, 1, "no")
         self.s.join(self.eid, 2, "no")
-        first, = self.s.vacancy_tasks()
-        self.assertEqual(first["user_id"], 5)
-        self.assertIn("мест: 2", first["text"])
-        self.s.vacancy_result(first, 100)
+        notices = [n for n in self.s.vacancy_tasks() if n["active"]]
+        self.assertEqual([n["user_id"] for n in notices], [5,6])
+        for i, notice in enumerate(notices):
+            self.assertIn("15 минут", notice["text"])
+            self.s.vacancy_result(notice, 100+i)
         self.s = Store(self.path, lambda: self.now)
         self.now += 899
         self.s.tick()
-        self.assertFalse(self.s.vacancy_tasks())
+        self.assertFalse([n for n in self.s.vacancy_tasks() if n["user_id"]==7])
         self.now += 1
         self.s.tick()
-        second, = self.s.vacancy_tasks()
-        self.assertEqual(second["user_id"], 6)
-        self.s.vacancy_result(second, 101)
-        self.now += 60
-        self.s.tick()
-        third, = self.s.vacancy_tasks()
-        self.assertEqual(third["user_id"], 7)
+        self.assertEqual([n["user_id"] for n in self.s.vacancy_tasks() if n["active"]], [7])
         self.assertEqual([self.s.entry(self.eid, u)["status"] for u in (5,6,7)], ["ready"] * 3)
 
     def test_sleep_exception_is_recent_queue_or_this_group_activity(self):
@@ -328,10 +324,10 @@ class DomainTests(unittest.TestCase):
         self.s.vacancy_result(first, 100)
         self.now += 901
         self.s.tick()
-        self.assertFalse(self.s.vacancy_tasks())
+        self.assertFalse([n for n in self.s.vacancy_tasks() if n["active"]])
         self.s.group_activity(-123, 5, self.now)
         self.s.tick()
-        second, = self.s.vacancy_tasks()
+        second, = [n for n in self.s.vacancy_tasks() if n["active"]]
         self.assertEqual(second["user_id"], 5)
 
     def test_unsure_not_promoted(self):
@@ -551,7 +547,7 @@ class DomainTests(unittest.TestCase):
         cards = [p for m,p in self.api.calls if m == "sendPhoto" and p.get("chat_id") == -123]
         self.assertEqual(len(cards), 1)
         card = cards[0]
-        self.assertTrue(card["caption"].endswith("<b>Запись строго после предоплаты ❗️</b>"))
+        self.assertTrue(card["caption"].endswith("<b>Оплата не подтверждается автоматически.</b>"))
         self.assertNotIn(url, card["caption"])
         self.assertEqual(card["reply_markup"]["inline_keyboard"][0][0],
                          {"text":"💳 ОПЛАТИТЬ","style":"success","url":url})
@@ -626,7 +622,7 @@ class DomainTests(unittest.TestCase):
         self.assertIsNone(self.s.session(999))
         event = self.s.events()[0]  # Undated draft sorts first.
         self.assertEqual(event["status"], "draft")
-        self.assertEqual(json.loads(event["data"]), {"currency": "AED"})
+        self.assertEqual(json.loads(event["data"]), {"currency": "AED", "payment_policy": "strict"})
         text = self.app.card_text(event)
         for unwanted in ("💰", "Включено", "Открыть карту", "1970", "*", "None"):
             self.assertNotIn(unwanted, text)
@@ -1086,6 +1082,7 @@ class DomainTests(unittest.TestCase):
         self.start_payment(hours=4)
         self.now += 14400
         self.s.tick()
+        self.s.change_status(999,self.eid,"completed")
         self.assertEqual(self.s.event(self.eid)["status"], "completed")
         self.assertTrue(self.s.notification_valid(self.payment_pending("payment_expiry")[0]))
         self.app.deliver()
@@ -1361,11 +1358,13 @@ class DomainTests(unittest.TestCase):
         self.s.change_status(999, third, "completed")
         self.assertEqual(self.s.tournaments_played(1), 2)
 
-    def test_played_count_on_automatic_completion_and_in_profiles(self):
+    def test_played_count_after_explicit_completion_and_in_profiles(self):
         self.s.join(self.eid, 1, "go")
         self.now = self.data["start"] + self.data["duration"]*60 + 1
         self.s.tick()
         self.s.tick()
+        self.assertEqual(self.s.tournaments_played(1), 0)
+        self.s.change_status(999,self.eid,"completed")
         self.assertEqual(self.s.tournaments_played(1), 1)
         self.app.person(999, 1)
         self.assertIn("Сыграно турниров: 1", self.api.calls[-1][1]["text"])
@@ -1410,15 +1409,14 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.s.results(self.eid), {2:1,1:2})
         self.assertEqual(self.s.tournaments_played(1), 1)
 
-    def test_automatic_completion_requests_results_once_per_admin(self):
+    def test_clock_does_not_complete_tournament_or_request_results(self):
         self.s.join(self.eid, 1, "go")
         self.now = self.data["start"] + self.data["duration"]*60 + 1
         self.s.tick()
         self.s.tick()
         requests = [n for n in self.s.due_notifications() if n["kind"] == "results_request"]
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0]["user_id"], 999)
-        self.assertIn(f"complete:{self.eid}", requests[0]["keyboard"])
+        self.assertEqual(requests, [])
+        self.assertEqual(self.s.event(self.eid)["status"],"closed")
         self.app.start_results(999, self.eid)
         session = self.s.session(999)
         self.app.record_place(999, session, 1)

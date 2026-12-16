@@ -33,7 +33,7 @@ from core import AED, LEVEL_BANDS, LEVEL_START_RATINGS, RuleError, Store, valida
 LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
 DEFAULT_LEVELS = list(LEVEL_START_RATINGS)
-LABELS = {"confirmed": "Иду", "ready": "Жду место", "offered": "Предложено место",
+LABELS = {"replacement_payment": "Оплата для замены", "pending_payment": "Ожидает проверки оплаты", "confirmed": "Иду", "ready": "Жду место", "offered": "Предложено место",
           "unsure": "Думает", "declined": "Не иду"}
 STATUSES = {"draft": "Черновик", "published": "Запись открыта", "closed": "Запись закрыта",
             "completed": "Завершён", "cancelled": "Отменён", "trash": "Корзина"}
@@ -403,11 +403,15 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             close = datetime.fromtimestamp(e["close_at"], TZ).strftime("%d.%m %H:%M")
             signups.append(trf('Запись до {0} (Дубай)', format((close), '')))
         signups.append(f"<b>{tr(STATUSES[e['status']])}</b>")
+        if self.s.strict_payment(e) and (held:=sum(r["status"]=="pending_payment" for r in entries)):
+            signups.append(trf('Мест временно удерживается под оплату: {0}',str(held)))
         if e["status"] not in ("draft", "trash"):
             signups.append(trf('<b>Идут: {0}/{1}</b>\nОчередь: {2} · Думает: {3} · Не идут: {4}', format((n), ''), format((e['capacity']), ''), format((waiting), ''), format((unsure), ''), format((no), '')))
         text = "\n\n".join("\n".join(block) for block in (lines, details, venue, participation, signups) if block)
-        payment_note = (tr('\n\n<b>Запись строго после предоплаты ❗️</b>')
-                        if self.payment_button(e) else "")
+        if self.s.strict_payment(e):
+            payment_note = tr('\n\n<b>Подтверждение после оплаты.</b> «Иду» удерживает место обычно на 30 минут (или до срока организатора). После оплаты нажмите «Я оплатил» в личном чате. Не платите до получения резерва.')
+        else:
+            payment_note = tr('\n\n<b>Оплата не подтверждается автоматически.</b>') if self.payment_button(e) else ""
         # Keep full names in the paginated list; leave room for its pointer in photo captions.
         suffix = tr('\n… Полный список — по кнопке ниже.')
         for title, states in ((tr('Идут'), ("confirmed",)), (tr('Очередь'), ("ready",)), (tr('Думает'), ("unsure",)), (tr('Не идут'), ("declined",))):
@@ -449,7 +453,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return kb([])
         keyboard = kb([[(tr('Иду'), f"go:{eid}"), (tr('Не иду'), f"no:{eid}"), (tr('Думаю'), f"queue:{eid}")],
                   [(tr('Списки игроков'), f"list:{eid}:0")]])
-        if button := self.payment_button(event):
+        if (not self.s.strict_payment(event)) and (button := self.payment_button(event)):
             keyboard["inline_keyboard"].insert(0, [button])
         if group_card and event["status"] in ("published", "closed", "completed"):
             keyboard["inline_keyboard"].append([{"text":"Translate to English",
@@ -494,6 +498,8 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             raise RuleError(tr('Турнир ещё не опубликован.'))
         keyboard = self.event_keyboard(eid, e) if e["status"] not in ("draft", "trash") else (
             {"inline_keyboard": [[self.payment_button(e)]]} if self.payment_button(e) else None)
+        if keyboard and self.s.strict_payment(e) and (self.s.entry(eid,uid) or {}).get("status")=="pending_payment":
+            keyboard["inline_keyboard"].insert(0,[(dict(text=tr('Мой резерв / оплата'),callback_data=f"pay_hold:{eid}"))])
         if e.get("photo"):
             return self.send_photo_card(uid, e, keyboard)
         return self.send(uid, self.card_text(e), keyboard)
@@ -586,7 +592,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             if e["status"] not in ("published", "closed") or e["start"] + e["duration"]*60 <= now:
                 continue
             en = self.s.entry(e["id"], uid)
-            if mode == "mine" and (not en or en["status"] != "confirmed"):
+            if mode == "mine" and (not en or en["status"] not in ("confirmed","pending_payment")):
                 continue
             if mode == "waiting" and (not en or en["status"] != "ready"):
                 continue
@@ -802,6 +808,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 rating = self.s.rating_profile(rid)
                 mark = " ☑️" if rid in checked else ""
                 paid = tr('✓ Оплачено') if r["paid"] else tr('Не оплачено')
+                if r["status"]=="pending_payment":
+                    hold=self.s.payment_hold(eid,rid)
+                    paid=tr('Заявлена оплата') if hold and hold["claimed"] else tr('Резерв под оплату')
                 label = f"{label} · {rating['rating']:.3f} {rating.get('level') or '—'}{mark} · {paid}"
                 action = f"participant:{eid}:{rid}"
             buttons.append([(label, action)])
@@ -870,6 +879,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 raise RuleError(tr('Нет записи игрока.'))
             text += trf('\nСтатус: {0}\nОплата: ', format((tr(LABELS[en['status']])), '')) + (tr('Оплачено') if en["paid"] else tr('Не оплачено'))
             event = self.s.event(eid)
+            if en["status"]=="pending_payment":
+                hold=self.s.payment_hold(eid,target)
+                if hold and hold["claimed"]:
+                    text += tr('\n⚠ Игрок заявил оплату. Подтвердите её или явно отклоните.')
             rows += [[(tr('Оплачено'), f"paid:{eid}:{target}:1"), (tr('Не оплачено'), f"paid:{eid}:{target}:0")],
                      [(tr('В основной состав'), f"move:{eid}:{target}:go")]]
             if en["status"] == "confirmed":
@@ -1146,6 +1159,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             rows = [[(format_label(str(value)), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
         if key == "capacity" and is_training(session["data"]):
             rows = [[(str(v),f"wiz:{token}:value:{i}") for i,v in enumerate((1,2,3,4,6,8,12))]]
+        if key == "payment_url" and session["data"].get("price") and (not session.get("eid") or self.s.event(session["eid"])["status"]=="draft"):
+            mode=session["data"].get("payment_policy", "strict")
+            rows.append([(("✓ " if mode=="strict" else "")+tr('До подтверждения'),f"wiz:{token}:policy:strict"),
+                         (("✓ " if mode=="later" else "")+tr('Можно позже'),f"wiz:{token}:policy:later")])
         if key in ("levels", "included") or key in session["data"]:
             label = tr('Оставить ссылку') if key == "payment_url" else tr('Готово')
             rows.append([(label, f"wiz:{token}:done")])
@@ -1188,6 +1205,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if action == "cancel":
             self.pause_wizard(uid)
             self.admin_menu(uid)
+            return
+        if action == "policy":
+            if key != "payment_url" or len(parts)!=4 or parts[3] not in ("strict","later") or (session.get("eid") and self.s.event(session["eid"])["status"]!="draft"):
+                raise RuleError(tr('Неизвестная кнопка.'))
+            session["data"]["payment_policy"]=parts[3]
+            self.wizard_prompt(uid,session,preserve_token=True)
             return
         if action == "back":
             session["index"] = max(0, session["index"] - 1)
@@ -1715,9 +1738,15 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             if target is None:
                 raise RuleError(tr('Код игрока не найден. Игрок может скопировать код из «Мой рейтинг» в личном чате.'))
             eid, outgoing = session["eid"], session.get("outgoing")
+            e = self.s.event(eid)
+            entry = self.s.entry(eid, target)
+            if self.s.strict_payment(e) and not (entry and entry["paid"]):
+                token = secrets.token_hex(5)
+                self.s.session(uid, {"kind":"roster_pay_review","eid":eid,"target":target,"token":token})
+                return self.send(uid, tr('Подготовить отдельную оплату этого игрока? Место и состав не изменятся. Отмечайте оплату только после проверки.'),
+                                 kb([[(tr('Открыть карточку оплаты'), f"rpay:{token}"), (tr('Отмена'), "discard")]]))
             expected = self.s.roster_preview(eid, target, outgoing)
             token = secrets.token_hex(5)
-            e = self.s.event(eid)
             action = trf('Заменить {0} на {1}', format((player(self.s.user(outgoing))), ''), format((player(self.s.user(target))), '')) if outgoing is not None else trf('Добавить {0}', format((player(self.s.user(target))), ''))
             when = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m.%Y %H:%M") if e.get("start") else tr('Без даты')
             self.s.session(uid, {"kind":"roster_review","eid":eid,"target":target,"outgoing":outgoing,"expected":expected,"token":token})
@@ -1749,7 +1778,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.start_registration(uid, [action, eid])
             return
         old = self.s.entry(eid, uid)
-        if old and old["status"] == "confirmed" and action in ("no", "queue") and not confirmed:
+        if old and old["status"] in ("confirmed","pending_payment") and action in ("no", "queue") and not confirmed:
             self.send(uid, tr('Освободить ваше подтверждённое место?'),
                       kb([[(tr('Да'), f"confirm_choice:{eid}:{action}"), (tr('Оставить место'), "menu")]]))
             return
@@ -1760,9 +1789,25 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         status = self.s.join(eid, uid, action)
         event = self.s.event(eid)
+        if status == "pending_payment":
+            return self.payment_hold_panel(uid,event)
         when = datetime.fromtimestamp(event["start"], TZ).strftime("%d.%m %H:%M") if event.get("start") else ""
         self.send(uid, f"{esc(event.get('court') or tr('Турнир'))}{' · ' + when if when else ''}: <b>{tr(LABELS[status])}</b>.",
                   kb([[(tr('Открыть турнир'), f"event:{eid}"), (tr('Меню'), "menu")]]))
+
+    def payment_hold_panel(self,uid,event):
+        hold=self.s.payment_hold(event["id"],uid)
+        if not hold:
+            raise RuleError(tr('Нет активного резерва. Если уже оплатили, обратитесь к организатору.'))
+        if hold["claimed"]:
+            return self.send(uid,tr('Оплата заявлена; ждём подтверждения организатора. Повторно платить не нужно.'))
+        if hold["due"] <= self.s.clock():
+            raise RuleError(tr('Срок резерва истёк. Если уже оплатили, обратитесь к организатору.'))
+        when=datetime.fromtimestamp(hold["due"],TZ).strftime("%d.%m %H:%M")
+        keyboard=kb([[(tr('Я оплатил'),f"pay_claim:{event['id']}")],[(tr('Не иду'),f"no:{event['id']}")]])
+        if button:=self.payment_button(event):
+            keyboard["inline_keyboard"].insert(0,[button])
+        return self.send(uid,trf('Место временно удерживается до {0} (Дубай). После оплаты нажмите «Я оплатил». Если ссылки нет, уточните способ у организатора.',when),keyboard)
 
     def group_answer(self, q, text, alert=False):
         self.api.call("answerCallbackQuery", callback_query_id=q["id"],
@@ -1787,6 +1832,8 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 notice = tr('Список игроков отправлен вам в личный чат бота.')
             elif action == "event":
                 notice = tr('Подробности турнира отправлены вам в личный чат бота.')
+            elif action == "go" and self.s.strict_payment(self.s.event(eid)):
+                notice = tr('Проверьте статус записи и оплаты в личном чате бота.')
             else:
                 notice = tr('Подтвердите действие в личном чате бота. Место пока сохраняется.')
         except APIError as exc:
@@ -1836,8 +1883,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.group_private_action(q, eid, action)
             return
         old = self.s.entry(eid, uid)
+        if self.s.strict_payment(event) and action == "go":
+            return self.group_private_action(q,eid,action)
         if action in ("list", "event") or (old and (
-                old["status"] == "confirmed" and action in ("no", "queue") or
+                old["status"] in ("confirmed","pending_payment") and action in ("no", "queue") or
                 old["status"] == "offered" and action == "go")):
             self.group_private_action(q, eid, action)
             return
@@ -1862,6 +1911,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if not private:
             self.group_callback(q, parts)
             return
+        if action in ("pay_claim","pay_hold"):
+            self.api.call("answerCallbackQuery",callback_query_id=q["id"])
+            eid=int(parts[1])
+            if action=="pay_claim":
+                self.s.claim_payment(eid,uid,admins=self.admins)
+            return self.payment_hold_panel(uid,self.s.event(eid))
         if action in ("avail", "interest", "avadmin"):
             if action == "avadmin":
                 self.admin(uid)
@@ -1976,7 +2031,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.spam_callback(uid, p)
         elif a in ("courts", "court_add", "court_open", "court_edit", "court_use", "court_form"):
             self.court_callback(uid, p)
-        elif a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final", "lr_table", "lr_config"):
+        elif a in ("lr", "lr_hub", "lr_open", "lr_finish", "lr_final", "lr_table", "lr_config", "lr_start", "lr_end_check", "lr_end"):
             self.live_callback(uid, p)
         elif a == "admin":
             self.admin_menu(uid)
@@ -2255,6 +2310,13 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a in ("add", "rstart"):
             self.s.session(uid, {"kind":"add","eid":int(p[1]),"outgoing":int(p[2]) if a=="rstart" else None})
             self.send(uid, tr('Введите код игрока P-… из его личного профиля. Перед изменением покажу подтверждение.'))
+        elif a == "rpay":
+            session = self.s.session(uid)
+            if not session or session.get("kind") != "roster_pay_review" or session.get("token") != p[1]:
+                raise RuleError(tr('Предпросмотр устарел. Начните заново.'))
+            self.s.prepare_replacement_payment(uid, session["eid"], session["target"])
+            self.s.session(uid, clear=True)
+            self.person(uid, session["target"], session["eid"])
         elif a == "ryes":
             s = self.s.session(uid)
             if not s or s.get("kind") != "roster_review" or s.get("token") != p[1]:
@@ -2424,7 +2486,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         self.clean_stale_level_tags()
         for n in self.s.due_notifications():
-            if ((n["kind"] in ("payment_expiry", "play_interest") and n["user_id"] not in self.admins)
+            if ((n["kind"] in ("payment_expiry", "payment_claim", "play_interest", "results_request") and n["user_id"] not in self.admins)
                     or not self.s.notification_valid(n)):
                 self.s.notification_result(n, "cancelled")
                 continue

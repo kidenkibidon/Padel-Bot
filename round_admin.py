@@ -76,7 +76,14 @@ class LiveRoundUI:
         self.s.session(uid, clear=True)
         buttons = [[(trf('Раунд {0}', format((r['round_no']), '')), f"lr_open:{eid}:{r['round_no']}") for r in rows[i:i+4]]
                    for i in range(0, len(rows), 4)]
-        if len(rows) < (1 if kind == "match" else 60):
+        with self.s.db() as c:
+            lifecycle=self.s.live_lifecycle(c,eid)
+        active=e["status"] in ("published","closed")
+        if active and not lifecycle and not rows:
+            buttons.append([(tr("Начать игру"), f"lr_start:{eid}:{state['revision']}")])
+        if active and (lifecycle=="live" or not lifecycle and rows):
+            buttons.append([(tr("Закончить игру"), f"lr_end_check:{eid}:{state['revision']}")])
+        if lifecycle != "pending" and len(rows) < (1 if kind == "match" else 60):
             buttons.append([(tr('Следующий раунд'), f"lr_open:{eid}:{len(rows)+1}")])
         if rows:
             buttons.append([(tr('Текущая таблица'),f"lr_table:{eid}")])
@@ -213,6 +220,13 @@ class LiveRoundUI:
         if action != "lr":
             eid = int(parts[1])
             if action == "lr_hub":
+                return self.live_hub(uid,eid)
+            if action == "lr_end_check":
+                return self.send(uid,tr("Закончить игру? Новые раунды добавить нельзя, сохранённые можно исправить."),
+                                 key([[(tr("Закончить игру"),f"lr_end:{eid}:{int(parts[2])}")],
+                                      [(tr("Вернуться к раундам"),f"lr_hub:{eid}")]]))
+            if action in ("lr_start", "lr_end"):
+                self.s.live_transition(uid, eid, action.removeprefix("lr_"), int(parts[2]))
                 return self.live_hub(uid,eid)
             if action == "lr_open":
                 return self.live_open(uid,eid,int(parts[2]))

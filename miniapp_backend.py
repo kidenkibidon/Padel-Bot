@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from core import RuleError
+from miniapp_roster import ROSTER, RosterBoard, RosterRequestError, parse_roster_query
 from miniapp_scores import ScoreBoard, ScoreRequestError, published_score_event
 
 LOG = logging.getLogger("padel")
@@ -129,20 +130,19 @@ def _name(row):
             else "Игрок")
 
 
-def tournament_phase(event, now, scored):
-    """Registration closure is independent of the actual play window."""
+def tournament_phase(event, now, scored, lifecycle=None):
+    """The schedule does not start or end a score-enabled event."""
     if event["status"] == "completed":
         return "completed"
+    if lifecycle in ("live", "pending"):
+        return lifecycle
+    if scored:
+        return "live"
     start = event.get("start") or 0
     duration = event.get("duration") or 0
-    if not start:
-        return "live" if scored else "scheduled"
-    if now < start:
-        return "live" if scored else "scheduled"
-    end = start + (duration if 15 <= duration <= 1440 else 90) * 60
-    if now < end or (scored and now < end + 30 * 60):
-        return "live"
-    return "pending"
+    if start and now >= start + (duration if 15 <= duration <= 1440 else 90) * 60:
+        return "pending"
+    return "scheduled"
 
 
 class MiniApp:
@@ -154,6 +154,7 @@ class MiniApp:
         self.now = now
         self.capacity = threading.BoundedSemaphore(8)
         self.scoring = ScoreBoard(app, token)
+        self.roster = RosterBoard(app, token)
 
     def assets_ready(self):
         return all((self.asset_dir / name).is_file() for name, _ in ASSETS.values())
@@ -195,6 +196,7 @@ class MiniApp:
              "rank": row["rank"], "verified": bool(row["verified"]), "code": refs.get(row["id"], "")}
             for row in rows
         ]
+        lifecycle = store.tournament_lifecycles()
         tournaments = []
         for event in store.events():
             if (event["status"] not in ("published", "closed", "completed")
@@ -203,7 +205,7 @@ class MiniApp:
             fmt = event.get("format") or ""
             tournaments.append(
                 {"id": event["id"], "code": f"T-{event['id']:05d}",
-                 "phase": tournament_phase(event, now, event["id"] in scored),
+                 "phase": tournament_phase(event, now, event["id"] in scored, lifecycle.get(event["id"])),
                  "played": event["id"] in played,
                  "title": event.get("title") or fmt or "Padel Escape",
                  "format": fmt, "start": int(event["start"] or 0),
@@ -253,9 +255,10 @@ class MiniApp:
             self._reply(handler, 200, body, mime, head, asset=True)
             return True
         match = SCORES.fullmatch(route)
-        if not match and (route != BOOTSTRAP or write):
+        roster = route == ROSTER
+        if not match and not roster and (route != BOOTSTRAP or write):
             return False
-        if sep:
+        if (sep and (not roster or write)) or (roster and not write and not sep):
             self._json(handler, 400, {"error": "invalid_request"}, head)
             return True
         headers = handler.headers.get_all("Authorization", [])
@@ -273,8 +276,15 @@ class MiniApp:
                 member = self.app.api.call("getChatMember", chat_id=group, user_id=uid)
                 if not _active_member(member):
                     status, payload = 403, {"error": "group_membership_required"}
-                elif write and uid not in self.app.admins:
+                elif (write or roster) and uid not in self.app.admins:
                     status, payload = 403, {"error":"admin_required"}
+                elif roster:
+                    if write:
+                        payload = self.roster.change(uid, self._score_body(handler))
+                    else:
+                        eid, search = parse_roster_query(query)
+                        payload = self.roster.view(uid, eid, search)
+                    status = 200
                 elif match:
                     eid = int(match[1])
                     payload = (self.scoring.change(uid,eid,self._score_body(handler)) if write
@@ -282,6 +292,10 @@ class MiniApp:
                     status = 200
                 else:
                     status, payload = 200, self._payload(uid)
+            except RosterRequestError as exc:
+                status, payload = exc.status, {"error": exc.code}
+                if exc.message:
+                    payload["message"] = exc.message
             except ScoreRequestError as exc:
                 status, payload = exc.status, {"error":exc.code}
             except RuleError as exc:

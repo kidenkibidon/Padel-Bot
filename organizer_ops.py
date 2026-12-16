@@ -1,4 +1,5 @@
 """Private organiser roster actions. Database IDs and result history remain stable."""
+from contextlib import nullcontext
 from i18n import tr, trf
 import secrets
 
@@ -101,13 +102,16 @@ class OrganizerOps:
         def entry(target):
             return c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid,target)).fetchone()
         incoming = entry(uid)
+        if self.strict_payment(e) and (not incoming or not incoming["paid"]):
+            raise RuleError(tr('Сначала подтвердите отдельную оплату нового игрока.'))
         if incoming and incoming["status"] == "confirmed":
             raise RuleError(tr('Этот игрок уже в основном составе.'))
         outgoing = entry(old_uid) if old_uid is not None else None
         if old_uid is not None and (not outgoing or outgoing["status"] != "confirmed"):
             raise RuleError(tr('Заменяемого игрока уже нет в основном составе.'))
-        count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed'", (eid,)).fetchone()[0]
+        count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','pending_payment') AND user_id!=?", (eid,uid)).fetchone()[0]
         count += self._guest_count(c, eid)
+        count += c.execute("SELECT COUNT(*) FROM vacancy_reservations WHERE event_id=? AND user_id!=?",(eid,uid)).fetchone()[0]
         if count - int(outgoing is not None) >= e["capacity"]:
             raise RuleError(tr('Свободных мест нет. Откройте карточку игрока для замены.'))
         def snapshot(r):
@@ -118,9 +122,9 @@ class OrganizerOps:
         with self.db() as c:
             return self._roster_review(c, eid, uid, old_uid)
 
-    def roster_apply(self, actor, eid, uid, old_uid, expected):
+    def roster_apply(self, actor, eid, uid, old_uid, expected, *, _db=None):
         from core import RuleError
-        with self.db() as c:
+        with (self.db() if _db is None else nullcontext(_db)) as c:
             actual = self._roster_review(c, eid, uid, old_uid)
             if actual != expected:
                 raise RuleError(tr('Состав или оплата изменились. Откройте новый предпросмотр.'))

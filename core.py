@@ -51,7 +51,7 @@ class RuleError(Exception):
     pass
 
 
-from scheduling import NotificationRules
+from scheduling import NotificationRules, TZ as REMINDER_TZ, daytime, reminder_time
 
 
 from organizer_ops import OrganizerOps
@@ -77,7 +77,10 @@ def validate_payment_url(value):
     return value
 
 
-class Store(NotificationRules, OrganizerOps, LiveRounds):
+from enrollment import EnrollmentRules
+
+
+class Store(NotificationRules, OrganizerOps, LiveRounds, EnrollmentRules):
     def __init__(self, path, clock=time.time, *, remote_connection=None):
         self.path, self.clock = str(path), clock
         self.remote_connection = remote_connection
@@ -175,6 +178,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
         self.init_ops()
         self.init_live_rounds()
+        self.init_enrollment()
 
     @contextmanager
     def db(self):
@@ -477,19 +481,25 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         validate_payment_url(data.get("payment_url"))
         with self.db() as c:
             if eid is None:
+                data = {**data, "payment_policy": data.get("payment_policy") or "strict"}
                 eid = c.execute("INSERT INTO events(data) VALUES(?)", (json.dumps(data),)).lastrowid
             else:
                 old = self._event(c, eid)
+                if "payment_policy" not in data and "payment_policy" in old:
+                    data={**data,"payment_policy":old["payment_policy"]}
                 if old["status"] in ("cancelled", "completed", "trash"):
                     raise RuleError(tr('Завершённый или отменённый турнир не редактируется. Создайте копию.'))
-                occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
+                occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered','pending_payment')", (eid,)).fetchone()[0]
                 if old["status"] != "draft":
+                    if old.get("payment_policy") != data.get("payment_policy"):
+                        raise RuleError(tr('Правило оплаты меняется только в черновике.'))
                     if is_training(old) != is_training(data):
                         raise RuleError(tr('Нельзя менять рейтинговый режим после публикации. Создайте новое событие.'))
                     if format_kind(old) != format_kind(data) and c.execute(
                             "SELECT 1 FROM live_tournament_rounds WHERE event_id=? LIMIT 1", (eid,)).fetchone():
                         raise RuleError(tr('Нельзя менять формат после записи первого раунда.'))
                     self.validate(data)
+                occupied += c.execute("SELECT COUNT(*) FROM vacancy_reservations WHERE event_id=?",(eid,)).fetchone()[0]
                 if (data.get("capacity") or 0) < occupied + self._guest_count(c, eid):
                     raise RuleError(tr('Новый лимит меньше числа занятых и зарезервированных мест.'))
                 if old["currency"] != (data.get("currency") or "") and c.execute(
@@ -499,7 +509,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 c.execute("UPDATE events SET data=?,revision=revision+1,dirty=1 WHERE id=?", (json.dumps(data), eid))
                 c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind='reminder' AND state='pending'", (eid,))
                 if old["status"] != "draft":
-                    for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status IN ('confirmed','ready','unsure','offered')", (eid,)).fetchall():
+                    for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status IN ('confirmed','ready','unsure','offered','pending_payment')", (eid,)).fetchall():
                         self.enqueue(c, f"change:{eid}:{old['revision']+1}:{r[0]}", r[0],
                                      dual(lambda: self.change_text(eid, old, self._event(c, eid))),
                                      "change", eid)
@@ -899,7 +909,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             self.enqueue(c, f"results_request:{eid}:{uid}", uid,
                          dual(lambda: trf('Турнир №{0} завершён. Введите итоговые места участников в админке этого турнира.', format((eid), ''))),
                          "results_request", eid, keyboard={"inline_keyboard": [[
-                             {"text": "Ввести результаты", "callback_data": f"complete:{eid}"},
+                             {"text": "Ввести результаты", "callback_data": f"lr_hub:{eid}" if self.live_lifecycle(c,eid) == "pending" else f"complete:{eid}"},
                              {"text": "Открыть турнир", "callback_data": f"ae:{eid}"}]]})
 
     def change_status(self, actor, eid, status):
@@ -916,7 +926,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             c.execute(f"UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind IN ({kinds}) AND state='pending'", (eid,))
             c.execute("UPDATE entries SET status='ready',offer_until=NULL WHERE event_id=? AND status='offered'", (eid,))
             if status == "cancelled":
-                for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status!='declined'", (eid,)).fetchall():
+                for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status NOT IN ('declined','replacement_payment')", (eid,)).fetchall():
                     self.enqueue(c, f"cancel:{eid}:{r[0]}", r[0], dual(lambda: trf('Турнир «{0}» отменён.', format((e['court']), ''))), "cancel", eid)
             self.audit(c, actor, "status", [eid, status])
 
@@ -1011,23 +1021,34 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                     raise RuleError(tr('Ваш уровень не подходит для этого турнира. Обратитесь к администратору.'))
             self._fill(c, eid)
             old = c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid, uid)).fetchone()
-            if protect_confirmed and old and old["status"] == "confirmed" and choice in ("no", "queue"):
+            if old and old["status"] == "pending_payment" and choice != "go":
+                if old["paid"] or c.execute("SELECT 1 FROM payment_holds WHERE event_id=? AND user_id=? AND claimed=1",(eid,uid)).fetchone():
+                    raise RuleError(tr('Оплата на проверке. Для отмены обратитесь к организатору.'))
+            if protect_confirmed and old and old["status"] in ("confirmed", "pending_payment") and choice in ("no", "queue"):
                 raise RuleError(tr('У вас подтверждённое место. Нажмите кнопку ещё раз: бот предложит подтверждение в личном чате.'))
-            occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed' AND user_id!=?", (eid, uid)).fetchone()[0]
+            occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','pending_payment') AND user_id!=?", (eid, uid)).fetchone()[0]
             occupied += self._guest_count(c, eid)
+            reserved = {r[0] for r in c.execute("SELECT user_id FROM vacancy_reservations WHERE event_id=?",(eid,))}
+            occupied += len(reserved-{uid})
             if choice == "no":
                 status = "declined"
             elif choice == "queue":
                 status = "unsure"
-            elif old and old["status"] == "confirmed":
-                return "confirmed"
+            elif old and old["status"] in ("confirmed","pending_payment"):
+                return old["status"]
             else:
-                status = "confirmed" if occupied < e["capacity"] else "ready"
+                status = ("pending_payment" if self.strict_payment(e) and not (old and old["paid"]) else "confirmed") if occupied < e["capacity"] else "ready"
             ready_at = old["ready_at"] if old and old["status"] == "ready" and status == "ready" else (now if status == "ready" else None)
             joined = old["joined_at"] if old and old["status"] == "confirmed" and status == "confirmed" else now
             c.execute("""INSERT INTO entries(event_id,user_id,status,ready_at,joined_at) VALUES(?,?,?,?,?)
               ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,ready_at=excluded.ready_at,
               joined_at=excluded.joined_at,offer_until=NULL""", (eid, uid, status, ready_at, joined))
+            if status == "pending_payment":
+                timer=c.execute("SELECT due FROM payment_timers WHERE event_id=? AND state='armed' AND due>?",(eid,now)).fetchone()
+                due=min(e["start"],timer[0] if timer else now+1800)
+                c.execute("INSERT INTO payment_holds(event_id,user_id,due) VALUES(?,?,?)",(eid,uid,due))
+            if uid in reserved and status != "ready":
+                c.execute("DELETE FROM vacancy_reservations WHERE event_id=? AND user_id=?",(eid,uid))
             if old and old["status"] == "offered":
                 c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND user_id=? AND kind='offer' AND state='pending'", (eid, uid))
             c.execute("UPDATE events SET dirty=1 WHERE id=?", (eid,))
@@ -1046,6 +1067,17 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 raise RuleError(tr('Нет записи игрока.'))
             c.execute("UPDATE entries SET paid=?,paid_amount=? WHERE event_id=? AND user_id=?",
                       (int(value), e["price"] if value else 0, eid, uid))
+            if value and e["status"] in ("published","closed"):
+                confirmed = c.execute("UPDATE entries SET status='confirmed' WHERE event_id=? AND user_id=? AND status='pending_payment'", (eid,uid))
+                if confirmed.rowcount:
+                    joined = c.execute("SELECT joined_at FROM entries WHERE event_id=? AND user_id=?", (eid,uid)).fetchone()[0]
+                    self.enqueue(c, f"payment-confirmed:{eid}:{uid}:{joined}", uid, dual(lambda: trf(
+                        'Оплата подтверждена организатором. Ваше место на турнире T-{0} подтверждено.', f'{eid:05d}')),
+                        "payment_confirmed", eid)
+            elif not value:
+                c.execute("UPDATE payment_holds SET claimed=0 WHERE event_id=? AND user_id=?",(eid,uid))
+            c.execute("UPDATE events SET dirty=1 WHERE id=?",(eid,))
+            self._fill(c,eid)
             self.audit(c, actor, "payment", [eid, uid, value])
 
     def payment_timer(self, eid):
@@ -1121,18 +1153,32 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                     c.execute("UPDATE entries SET status='ready',offer_until=NULL WHERE event_id=? AND status='offered'", (eid,))
                     c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind='offer' AND state='pending'", (eid,))
                 self._fill(c, eid)
-                if now >= e["start"] + e["duration"] * 60:
+                if (now >= e["start"] + e["duration"] * 60
+                        and (is_training(e) or not self.supports_live_lifecycle(e))):
                     c.execute("UPDATE events SET status='completed',dirty=1 WHERE id=?", (eid,))
                     self.request_results(c, eid)
                     continue
+                if self.live_lifecycle(c, eid):
+                    continue
                 for en in c.execute("SELECT * FROM entries WHERE event_id=? AND status='confirmed'", (eid,)).fetchall():
+                    used = set()
+                    starts = datetime.fromtimestamp(e["start"], REMINDER_TZ).strftime("%d.%m %H:%M")
                     for hours in (24, 12, 2, 1):
-                        due = e["start"] - hours * 3600
-                        if due <= en["joined_at"]:
+                        original = e["start"] - hours * 3600
+                        due = reminder_time(original)
+                        key = f"reminder:{eid}:{e['revision']}:{en['user_id']}:{hours}:{en['joined_at']}"
+                        if original <= en["joined_at"] or not en["joined_at"] < due < e["start"] or due in used:
+                            c.execute("UPDATE outbox SET state='cancelled' WHERE dedupe=? AND state='pending'", (key,))
                             continue
-                        self.enqueue(c, f"reminder:{eid}:{e['revision']}:{en['user_id']}:{hours}:{en['joined_at']}",
-                                     en["user_id"], dual(lambda: trf('Напоминание: турнир «{0}» через {1} ч. Проверьте карточку и локацию в разделе «Турниры».', format((e['court']), ''), format((hours), ''))),
-                                     "reminder", eid, e["revision"], due=due, expires=min(due + 900, e["start"]))
+                        used.add(due)
+                        expires = min(due + 900, e["start"])
+                        msg = dual(lambda: trf('Напоминание: «{0}» начинается {1} (Дубай). Локация в разделе «Турниры».', e["court"], starts))
+                        self.enqueue(c, key, en["user_id"], msg, "reminder", eid, e["revision"], due=due, expires=expires)
+                        if due != original:
+                            # Move an existing unsent legacy notice without resetting a retry.
+                            c.execute("""UPDATE outbox SET due=?,expires=?,text=? WHERE dedupe=?
+                                         AND state='pending' AND attempts=0 AND due=?""",
+                                      (due, expires, msg, key, original))
 
             self._tick_payment_timers(c, now)
 
@@ -1141,8 +1187,24 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             return [dict(r) for r in c.execute("SELECT * FROM outbox WHERE state='pending' AND due<=? ORDER BY due,id LIMIT 20", (self.clock(),))]
 
     def notification_valid(self, n):
+        if n["kind"] == "reminder" and not daytime(self.clock()):
+            return False
         if n["expires"] and n["expires"] <= self.clock():
             return False
+        if n["kind"] == "payment_confirmed":
+            e = self.event(n["event_id"])
+            en = self.entry(n["event_id"], n["user_id"])
+            return bool(e["status"] in ("published", "closed", "completed") and en and en["paid"]
+                        and en["status"] == "confirmed"
+                        and float(n["dedupe"].rsplit(":", 1)[1]) == en["joined_at"])
+        if n["kind"] == "payment_claim":
+            target=int(n["dedupe"].split(":")[2])
+            with self.db() as c:
+                state=c.execute("SELECT status FROM events WHERE id=?",(n["event_id"],)).fetchone()
+                return bool(state and state[0] in ("published","closed") and c.execute("""SELECT 1
+                    FROM payment_holds h JOIN entries en USING(event_id,user_id)
+                    WHERE h.event_id=? AND h.user_id=? AND h.claimed=1 AND en.status='pending_payment' AND en.paid=0""",
+                    (n["event_id"],target)).fetchone())
         if n["kind"] in ("payment_expiry", "payment_reminder"):
             with self.db() as c:
                 try:

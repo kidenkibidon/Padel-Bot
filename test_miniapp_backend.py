@@ -92,7 +92,7 @@ class MiniAppTests(unittest.TestCase):
 
         refs = {17:"P-517ABCD0",31:"P-9AB5000A",3891002:"P-C834AC01"}
         store = SimpleNamespace(admin_player_roster=players, events=events, chat_language=lambda _: "en",
-                                miniapp_calendar_metadata=lambda viewer: (refs, {5} if viewer==17 else set(), {4}))
+                                tournament_lifecycles=lambda: {}, miniapp_calendar_metadata=lambda viewer: (refs, {5} if viewer==17 else set(), {4}))
         app = SimpleNamespace(s=store, api=self.api, admins={17}, group_id=lambda: -1234)
         self.backend = MiniApp(app, TOKEN, ["Americano", "Mexicano"], self.tmp.name, lambda: NOW)
 
@@ -155,10 +155,10 @@ class MiniAppTests(unittest.TestCase):
         event = {"status":"closed","start":NOW+60,"duration":90}
         self.assertEqual(tournament_phase(event,NOW,False),"scheduled")
         self.assertEqual(tournament_phase(event,NOW,True),"live")
-        self.assertEqual(tournament_phase(event,NOW+3600,False),"live")
+        self.assertEqual(tournament_phase(event,NOW+3600,False),"scheduled")
         self.assertEqual(tournament_phase(event,NOW+5600,False),"pending")
         self.assertEqual(tournament_phase(event,NOW+5600,True),"live")
-        self.assertEqual(tournament_phase(event,NOW+8000,True),"pending")
+        self.assertEqual(tournament_phase(event,NOW+8000,True),"live")
         self.assertEqual(tournament_phase({**event,"status":"completed"},NOW+8000,True),"completed")
 
     def test_assets_exact_and_api_has_no_query_or_head_payload(self):
@@ -267,6 +267,35 @@ class MiniAppScoreTests(unittest.TestCase):
             self.assertEqual(updated["played"],f"p:{uid}" in refs)
             self.assertEqual(updated["phase"],"live")
         self.assertEqual(self.s.player_ref(12345601),original_ref)
+
+    def test_actual_start_can_overrun_and_end_keeps_results_pending(self):
+        self.s.setting("result_admins", [17])
+        baseline=self.view()
+        self.assertEqual(baseline["phase"],"scheduled")
+        status,started=self.submit(baseline,"start")
+        self.assertEqual(status,200,started)
+        self.assertEqual(started["phase"],"live")
+        self.assertEqual(self.s.event(self.event)["status"],"closed")
+        self.s.clock=lambda: NOW+36000
+        self.s.tick()
+        self.assertEqual(self.view()["phase"],"live")
+        self.assertTrue(self.view()["edit"]["can_add"])
+        proposal=self.suggest(started,1)
+        values=[dict(m,score_a=12,score_b=9) for m in proposal["matches"]]
+        status,saved=self.submit(started,"save",round=1,matches=values)
+        self.assertEqual(status,200,saved)
+        status,ended=self.submit(saved,"end")
+        self.assertEqual(status,200,ended)
+        self.assertEqual(ended["phase"],"pending")
+        self.assertFalse(ended["edit"]["can_add"])
+        self.assertEqual(self.submit(ended,"save",round=2,matches=values)[0],409)
+        self.assertEqual(self.submit(ended,"save",round=1,matches=values)[0],200)
+        self.assertEqual(self.s.results(self.event),{})
+        self.assertEqual(self.s.tournaments_played(12345601),0)
+        self.s.tick()
+        requests=[n for n in self.s.due_notifications() if n["kind"]=="results_request"]
+        self.assertEqual(len(requests),1)
+        self.assertIn(f"lr_hub:{self.event}",requests[0]["keyboard"])
 
     def test_live_http_path_admin_edit_member_reads_and_no_private_identifiers(self):
         original=self.view()

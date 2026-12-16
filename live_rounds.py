@@ -60,7 +60,9 @@ class LiveRounds:
                 raise RuleError(tr('Гость с таким именем уже есть с другим рейтингом.'))
             if old and old["signed_up"]:
                 return
-            count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
+            self._fill(c,eid)
+            count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered','pending_payment')", (eid,)).fetchone()[0]
+            count += c.execute("SELECT COUNT(*) FROM vacancy_reservations WHERE event_id=?",(eid,)).fetchone()[0]
             if count + self._guest_count(c, eid) >= event["capacity"]:
                 raise RuleError(tr('Нет свободных мест. Проверьте лимит турнира.'))
             c.execute("""INSERT INTO live_round_guests(event_id,name,name_key,rating,signed_up) VALUES(?,?,?,?,1)
@@ -134,6 +136,44 @@ class LiveRounds:
         c.execute("""INSERT INTO live_round_state VALUES(?,?,NULL)
           ON CONFLICT(event_id) DO UPDATE SET revision=excluded.revision""",(eid,revision))
         return revision
+
+    @staticmethod
+    def supports_live_lifecycle(event):
+        return bool(format_kind(event))
+
+    def live_lifecycle(self, c, eid):
+        row = c.execute("SELECT value FROM settings WHERE key=?", (f"tournament_lifecycle:{eid}",)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def tournament_lifecycles(self):
+        with self.db() as c:
+            return {int(row[0].rsplit(":",1)[1]):json.loads(row[1]) for row in c.execute(
+                "SELECT key,value FROM settings WHERE key GLOB 'tournament_lifecycle:[0-9]*'")}
+
+    def live_transition(self, actor, eid, action, expected_revision):
+        from core import RuleError
+        with self.db() as c:
+            data = self._live_edit(c, eid, expected_revision)
+            event = self._event(c, eid)
+            phase = self.live_lifecycle(c, eid)
+            if event["status"] not in ("published", "closed") or not self.supports_live_lifecycle(event):
+                raise RuleError(tr('Этот турнир уже завершён или недоступен.'))
+            if action == "start" and not phase and not data["rounds"]:
+                new_phase = "live"
+            elif action == "end" and (phase == "live" or not phase and data["rounds"]):
+                new_phase = "pending"
+            else:
+                raise RuleError(tr('Состояние турнира уже изменилось. Откройте его заново.'))
+            c.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                      (f"tournament_lifecycle:{eid}", json.dumps(new_phase)))
+            self._live_bump(c,eid,data)
+            if action == "start":
+                c.execute("UPDATE events SET status='closed',dirty=1 WHERE id=?", (eid,))
+                self._fill(c,eid)
+                c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind='reminder' AND state='pending'", (eid,))
+            else:
+                self.request_results(c,eid)
+            self.audit(c,actor,"tournament_"+action,[eid])
 
     def live_guest(self, actor, eid, name, rating, expected_revision):
         from core import RuleError
@@ -265,6 +305,9 @@ class LiveRounds:
             if (expected_confirmed is not None and self._event(c,eid)["status"] == "completed"
                     and type(round_no) is int and round_no > len(data["rounds"])):
                 raise RuleError(tr('Турнир уже завершён или отменён.'))
+            if (self.live_lifecycle(c,eid) == "pending"
+                    and type(round_no) is int and round_no > len(data["rounds"])):
+                raise RuleError(tr('Игра завершена. Можно исправить сохранённый раунд, но не добавить новый.'))
             if type(round_no) is not int or not 1 <= round_no <= min(60,len(data["rounds"])+1):
                 raise RuleError(tr('Сохраняйте раунды по порядку; максимум 60.'))
             allowed = {f"p:{uid}" for uid in self._live_confirmed(c,eid)} | {f"g:{row['id']}" for row in data["guests"]}
@@ -287,6 +330,12 @@ class LiveRounds:
                         raise RuleError(tr('Эти пары уже встречались. Для кругового турнира выберите другого соперника.'))
             c.execute("""INSERT INTO live_tournament_rounds VALUES(?,?,?)
               ON CONFLICT(event_id,round_no) DO UPDATE SET matches=excluded.matches""",(eid,round_no,json.dumps(normalized)))
+            if self._event(c,eid)["status"] in ("published","closed") and not self.live_lifecycle(c,eid):
+                c.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (f"tournament_lifecycle:{eid}", json.dumps("live")))
+                c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind='reminder' AND state='pending'", (eid,))
+            if self._event(c,eid)["status"] == "published":
+                c.execute("UPDATE events SET status='closed',dirty=1 WHERE id=?", (eid,))
+                self._fill(c,eid)
             self.audit(c,actor,"live_round_saved",[eid,round_no])
             return self._live_bump(c,eid,data)
 

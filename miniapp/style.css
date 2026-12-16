@@ -57,3 +57,18 @@ footer{margin-top:28px;display:flex;justify-content:space-between;padding:10px 0
 .calendar-legend li{display:flex;align-items:center;gap:.35rem}.calendar-outline{width:12px;height:12px;border:2px solid #244d9e;border-radius:4px}
 .day-title{font-size:.95rem;margin:1rem 0 .6rem}
 @media(max-width:380px){.switcher button{font-size:.77rem}.calendar-shell{padding:8px}.calendar-grid{gap:2px}.calendar-dot{width:6px;height:6px}}
+
+/* Organizer controls: limited to roster, substitutions and tournament score. */
+.lifecycle-primary{background:#225346;border-color:#225346;color:#fff}
+.lifecycle-end{background:#f8eaea;border-color:#e0b6bb;color:#782631}
+.organizer-panel h5{font-size:.88rem;margin:.55rem 0 .2rem}
+.organizer-roster{margin:.2rem 0 .78rem;padding:0;list-style:none}
+.organizer-roster li{font-size:.8rem;padding:.28rem .1rem;border-bottom:1px solid #e9eeea;overflow-wrap:anywhere}
+.organizer-held{display:inline-block;font-size:.69rem;color:#5e665c;background:#f2eee0;border-radius:.24rem;padding:.05rem .32rem;margin-inline-start:.38rem}
+.organizer-panel .field{margin-bottom:.5rem}
+.organizer-panel .organizer-status:empty{display:none}
+.organizer-candidates{display:flex;flex-direction:column;align-items:stretch;margin-bottom:.5rem}
+.organizer-candidates .organizer-option{text-align:left;margin-top:.24rem;overflow-wrap:anywhere}
+.organizer-option[aria-pressed=true]{background:#d8ece7;border-color:#225346;box-shadow:inset 0 0 0 1px #225346}
+.organizer-confirm{border:1px solid #bad5c9;border-radius:.5rem;background:#f0f8f4;padding:.55rem}
+.organizer-confirm button+button{margin-inline-start:.4rem}
