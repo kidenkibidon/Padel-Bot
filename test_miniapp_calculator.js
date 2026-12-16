@@ -1,0 +1,16 @@
+"use strict";
+const assert=require("node:assert/strict"), {plan,kindOf}=require("./miniapp/calculator.js");
+const input=(people,courts,rounds=5,sets=2,points=21)=>({people,courts,rounds,sets,points});
+assert.deepEqual(plan("mexicano",input(7,3)),{active:1,playing:4,bench:3,missing:1,matches:5,totalsets:10,totalpoints:210});
+assert.deepEqual(plan("americano",input(8,2)),{active:2,playing:8,bench:0,matches:10,totalsets:20,totalpoints:420,rotation:7});
+assert.equal(plan("fixed",input(10,2)).rrRounds,5);
+assert.equal(plan("fixed",input(10,2)).rrMatches,10);
+assert.equal(plan("king-fixed",input(10,2)).fixedteams,5);
+assert.equal(plan("king-fixed",input(10,2)).rrMatches,undefined);
+assert.equal(plan("match",input(8,3)).matches,1);
+assert.deepEqual(plan("training",input(3,6)),{active:0,playing:0,bench:3,missing:1});
+assert.equal(plan("mexicano",input(8,7)),null);
+assert.equal(plan("americano",input(7.5,2)),null);
+assert.equal(kindOf("Король корта · фикс-пары"),"king-fixed");
+assert.equal(kindOf("Парные"),"fixed");
+console.log("Tournament calculator tests passed");

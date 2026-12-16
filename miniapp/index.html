@@ -7,7 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <title>Padel Escape</title>
 <link rel="stylesheet" href="/miniapp/style.css">
+<link rel="stylesheet" href="/miniapp/calculator.css">
 <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/miniapp/calculator.js"></script>
 <script defer src="/miniapp/app.js"></script>
 </head>
 <body>
@@ -35,17 +37,21 @@
     <nav class="switcher" aria-label="Разделы" id="sections">
       <button type="button" id="show-events" aria-controls="events" aria-pressed="true">Турниры</button>
       <button type="button" id="show-players" aria-controls="players" aria-pressed="false">Игроки</button>
+      <button type="button" id="show-calendar" aria-controls="calendar" aria-pressed="false">Календарь</button>
     </nav>
     <section id="events" aria-labelledby="events-title">
       <div class="section-head"><h2 id="events-title">Турниры</h2><output id="event-count" aria-live="polite"></output></div>
-      <label class="field" for="format"><span id="format-label">Формат</span><select id="format"></select></label>
+      <div class="fields">
+        <label class="field" for="event-search"><span id="event-search-label">Поиск по названию или коду</span><input type="search" id="event-search" maxlength="80" enterkeyhint="search" autocomplete="off"></label>
+        <label class="field" for="format"><span id="format-label">Формат</span><select id="format"></select></label>
+      </div>
       <ul class="events-list" id="event-list"></ul>
       <p class="empty" id="events-empty" hidden></p>
     </section>
     <section id="players" aria-labelledby="players-title" hidden>
       <div class="section-head"><h2 id="players-title">Игроки</h2><output id="player-count" aria-live="polite"></output></div>
       <div class="fields">
-        <label class="field" for="search"><span id="search-label">Поиск по имени</span><input type="search" id="search" maxlength="80" enterkeyhint="search" autocomplete="off"></label>
+        <label class="field" for="search"><span id="search-label">Поиск по имени или коду</span><input type="search" id="search" maxlength="80" enterkeyhint="search" autocomplete="off"></label>
         <label class="field level-field" for="level"><span id="level-label">Уровень</span><select id="level"></select></label>
       </div>
       <table id="rank-table">
@@ -53,6 +59,21 @@
         <tbody id="player-list"></tbody>
       </table>
       <p class="empty" id="players-empty" hidden></p>
+    </section>
+    <section id="calendar" aria-labelledby="calendar-title" hidden>
+      <div class="section-head"><h2 id="calendar-title">Календарь</h2><span class="calendar-zone">Dubai · GST</span></div>
+      <div class="calendar-shell">
+        <div class="calendar-head">
+          <button type="button" id="calendar-prev" aria-label="Предыдущий месяц">‹</button>
+          <h3 id="calendar-month" aria-live="polite"></h3>
+          <button type="button" id="calendar-next" aria-label="Следующий месяц">›</button>
+        </div>
+        <div class="calendar-grid" id="calendar-grid" aria-labelledby="calendar-month"></div>
+        <ul class="calendar-legend" id="calendar-legend"></ul>
+      </div>
+      <h3 class="day-title" id="calendar-day" aria-live="polite"></h3>
+      <ul class="events-list" id="calendar-list"></ul>
+      <p class="empty" id="calendar-empty" hidden></p>
     </section>
   </div>
   <footer><span>PADEL ESCAPE</span><span>DUBAI / AE</span></footer>

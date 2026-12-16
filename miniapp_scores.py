@@ -203,6 +203,13 @@ class ScoreBoard:
                                         key=lambda item:(item[1],item[0]))],
                    "finalized":live["finalized"],"dirty":live["finalized"] and live["dirty"],
                    "confirmed":len(ratings)}
+        target = len(live["rounds"]) + 1
+        if event["status"] in ("published", "closed") and target <= (1 if kind == "match" else 60):
+            proposed, bench = suggest_round(kind, ratings, live["rounds"], target, self._maximum(kind,cfg))
+            # This is a read-only view of current signups, not a saved draw.
+            # Saved round assignments and scores are never updated by the preview.
+            payload["preview"] = {"round": target, "matches": self._teams(proposed,names),
+                                  "bench": [names[ref] for ref in bench]}
         if admin:
             tokens = {ref:self._digest(f"{eid}:{ref}") for ref in names}
             candidates = set(ratings)

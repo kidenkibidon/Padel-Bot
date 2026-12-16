@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlencode
 
-from miniapp_backend import MiniApp, menu_url, sync_menu, telegram_user
+from miniapp_backend import MiniApp, menu_url, sync_menu, telegram_user, tournament_phase
 from core import Store
 from types import SimpleNamespace
 
@@ -86,11 +86,13 @@ class MiniAppTests(unittest.TestCase):
         def events():
             rows = [("published", 100), ("draft", None), ("published", None), ("trash", 101),
                     ("closed", 102), ("completed", 103), ("cancelled", 104)]
-            return [dict(id=i, status=status, roster_msg=post, format="Mexicano", start=NOW + i,
+            return [dict(id=i, status=status, roster_msg=post, format="Mexicano", start=NOW + 60 + i,
                          capacity=12, court="Casa", payment_url="private payment", price=60)
                     for i, (status, post) in enumerate(rows)]
 
-        store = SimpleNamespace(admin_player_roster=players, events=events, chat_language=lambda _: "en")
+        refs = {17:"P-517ABCD0",31:"P-9AB5000A",3891002:"P-C834AC01"}
+        store = SimpleNamespace(admin_player_roster=players, events=events, chat_language=lambda _: "en",
+                                miniapp_calendar_metadata=lambda viewer: (refs, {5} if viewer==17 else set(), {4}))
         app = SimpleNamespace(s=store, api=self.api, admins={17}, group_id=lambda: -1234)
         self.backend = MiniApp(app, TOKEN, ["Americano", "Mexicano"], self.tmp.name, lambda: NOW)
 
@@ -134,18 +136,35 @@ class MiniAppTests(unittest.TestCase):
         self.assertEqual([p["rank"] for p in body["players"]], [1, 2, None])
         self.assertEqual([p["name"] for p in body["players"]], ["Guest Two", "Игрок", "Leo"])
         for player in body["players"]:
-            self.assertEqual(set(player), {"name", "level", "rating", "rank", "verified"})
+            self.assertEqual(set(player), {"name", "level", "rating", "rank", "verified", "code"})
+            self.assertRegex(player["code"], r"^P-[A-F0-9]{8}$")
         self.assertEqual([e["status"] for e in body["tournaments"]], ["published", "closed", "completed"])
         for event in body["tournaments"]:
-            self.assertEqual(set(event), {"id", "title", "format", "start", "location", "status", "capacity", "scoreboard"})
+            self.assertEqual(set(event), {"id", "title", "format", "start", "location", "status", "capacity",
+                                          "scoreboard", "code", "phase", "played"})
             self.assertIsInstance(event["start"], int)
+        self.assertEqual([e["code"] for e in body["tournaments"]], ["T-00000","T-00004","T-00005"])
+        self.assertEqual([e["phase"] for e in body["tournaments"]], ["scheduled","live","completed"])
+        self.assertEqual([e["played"] for e in body["tournaments"]], [False,False,True])
         _, visitor = self.get("tma " + signed(uid=31))
-        self.assertFalse(json.loads(visitor.wfile.getvalue())["viewer"]["admin"])
+        visitor_body = json.loads(visitor.wfile.getvalue())
+        self.assertFalse(visitor_body["viewer"]["admin"])
+        self.assertFalse(any(e["played"] for e in visitor_body["tournaments"]))
+
+    def test_calendar_phase_follows_play_not_registration(self):
+        event = {"status":"closed","start":NOW+60,"duration":90}
+        self.assertEqual(tournament_phase(event,NOW,False),"scheduled")
+        self.assertEqual(tournament_phase(event,NOW,True),"live")
+        self.assertEqual(tournament_phase(event,NOW+3600,False),"live")
+        self.assertEqual(tournament_phase(event,NOW+5600,False),"pending")
+        self.assertEqual(tournament_phase(event,NOW+5600,True),"live")
+        self.assertEqual(tournament_phase(event,NOW+8000,True),"pending")
+        self.assertEqual(tournament_phase({**event,"status":"completed"},NOW+8000,True),"completed")
 
     def test_assets_exact_and_api_has_no_query_or_head_payload(self):
         asset_root = Path(self.tmp.name)
         self.assertFalse(self.backend.assets_ready())
-        for name in ("index.html", "app.js", "style.css"):
+        for name in ("index.html", "app.js", "style.css", "calculator.css", "calculator.js"):
             (asset_root / name).write_text("sample " + name)
         self.assertTrue(self.backend.assets_ready())
         handled, req = self.get(path="/miniapp/")
@@ -224,6 +243,31 @@ class MiniAppScoreTests(unittest.TestCase):
         edit=view["edit"]
         return self.hit(body=dict(action=action,revision=edit["revision"],roster=edit["roster"],**extra))
 
+    def test_calendar_display_uses_same_codes_and_only_marks_recorded_participation(self):
+        def bootstrap(uid):
+            r=FakeRequest("/miniapp/api/bootstrap","tma "+signed(uid=uid))
+            self.assertTrue(self.mini.handle(r))
+            self.assertEqual(r.status,200)
+            data=json.loads(r.wfile.getvalue())
+            self.assertNotIn("1234560",r.wfile.getvalue().decode())
+            return data
+        baseline=bootstrap(12345601)
+        self.assertFalse(baseline["tournaments"][0]["played"])
+        self.assertEqual(baseline["tournaments"][0]["phase"],"scheduled")
+        original_ref=self.s.player_ref(12345601)
+        self.assertEqual(self.s.player_by_ref(original_ref),12345601)
+        self.assertIn(original_ref,[p["code"] for p in baseline["players"]])
+        v=self.view()
+        draft=self.suggest(v,1)
+        values=[dict(x,score_a=13,score_b=8) for x in draft["matches"]]
+        self.assertEqual(self.submit(v,"save",round=1,matches=values)[0],200)
+        refs={ref for rd in self.s.live_rounds(self.event)["rounds"] for m in rd["matches"] for ref in m["a"]+m["b"]}
+        for uid in (12345601,12345602,12345603,12345604,12345605,12345607):
+            updated=bootstrap(uid)["tournaments"][0]
+            self.assertEqual(updated["played"],f"p:{uid}" in refs)
+            self.assertEqual(updated["phase"],"live")
+        self.assertEqual(self.s.player_ref(12345601),original_ref)
+
     def test_live_http_path_admin_edit_member_reads_and_no_private_identifiers(self):
         original=self.view()
         self.assertEqual(original["confirmed"],5)
@@ -255,6 +299,23 @@ class MiniAppScoreTests(unittest.TestCase):
         self.group_api.member={"status":"left"}
         self.assertEqual(self.hit(12345601)[0],403)
         self.assertEqual(self.hit(17,proposal)[0],403)
+
+    def test_provisional_draw_reacts_to_signup_without_saving_or_exposing_edit_tokens(self):
+        member = 12345601
+        initial = self.hit(member)[1]
+        self.assertNotIn("edit", initial)
+        self.assertEqual(initial["preview"]["round"], 1)
+        self.assertEqual(len(initial["preview"]["matches"]), 1)
+        self.assertEqual(len(initial["preview"]["bench"]), 1)
+        self.assertNotIn("1234560", json.dumps(initial["preview"]))
+        for uid in (12345606,12345607,12345608):
+            self.s.join(self.event,uid,"go")
+        self.assertEqual(len(self.hit(member)[1]["preview"]["matches"]), 2)
+        self.s.join(self.event,12345608,"no")
+        current = self.hit(member)[1]
+        self.assertEqual(len(current["preview"]["matches"]), 1)
+        self.assertEqual(len(current["preview"]["bench"]), 3)
+        self.assertFalse(self.s.live_rounds(self.event)["rounds"])
 
     def test_confirmed_roster_changes_before_close_and_stale_draw_cannot_write(self):
         original=self.view()

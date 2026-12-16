@@ -19,6 +19,8 @@ ASSETS = {
     "/miniapp/": ("index.html", "text/html; charset=utf-8"),
     "/miniapp/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/miniapp/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/miniapp/calculator.js": ("calculator.js", "text/javascript; charset=utf-8"),
+    "/miniapp/calculator.css": ("calculator.css", "text/css; charset=utf-8"),
 }
 BOOTSTRAP = "/miniapp/api/bootstrap"
 SCORES = re.compile(r"/miniapp/api/tournaments/([1-9][0-9]{0,15})/scores\Z")
@@ -127,6 +129,22 @@ def _name(row):
             else "Игрок")
 
 
+def tournament_phase(event, now, scored):
+    """Registration closure is independent of the actual play window."""
+    if event["status"] == "completed":
+        return "completed"
+    start = event.get("start") or 0
+    duration = event.get("duration") or 0
+    if not start:
+        return "live" if scored else "scheduled"
+    if now < start:
+        return "live" if scored else "scheduled"
+    end = start + (duration if 15 <= duration <= 1440 else 90) * 60
+    if now < end or (scored and now < end + 30 * 60):
+        return "live"
+    return "pending"
+
+
 class MiniApp:
     def __init__(self, app, token, formats, asset_dir=None, now=None):
         self.app = app
@@ -167,12 +185,14 @@ class MiniApp:
 
     def _payload(self, uid):
         store = self.app.s
+        refs, played, scored = store.miniapp_calendar_metadata(uid)
+        now = self.now() if self.now else time.time()
         rows = sorted(store.admin_player_roster(),
                       key=lambda row: (row["rank"] is None, row["rank"] or 0,
                                        _name(row).casefold(), row["id"]))
         players = [
             {"name": _name(row), "level": row.get("level"), "rating": row["rating"],
-             "rank": row["rank"], "verified": bool(row["verified"])}
+             "rank": row["rank"], "verified": bool(row["verified"]), "code": refs.get(row["id"], "")}
             for row in rows
         ]
         tournaments = []
@@ -182,7 +202,10 @@ class MiniApp:
                 continue
             fmt = event.get("format") or ""
             tournaments.append(
-                {"id": event["id"], "title": event.get("title") or fmt or "Padel Escape",
+                {"id": event["id"], "code": f"T-{event['id']:05d}",
+                 "phase": tournament_phase(event, now, event["id"] in scored),
+                 "played": event["id"] in played,
+                 "title": event.get("title") or fmt or "Padel Escape",
                  "format": fmt, "start": int(event["start"] or 0),
                  "location": event.get("court") or "",
                  "status": event["status"], "capacity": int(event["capacity"] or 0),
