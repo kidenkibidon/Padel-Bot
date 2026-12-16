@@ -1,0 +1,2 @@
+libsql==0.1.11
+cryptography==50.0.0
