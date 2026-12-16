@@ -1,4 +1,7 @@
 {
+  "Бот доступен только участникам подключённой группы.": "This bot is available only to members of the connected group.",
+  "Не удалось проверить членство в группе. Попробуйте чуть позже.": "Could not verify group membership. Please try again later.",
+  "Эту группу нельзя привязать.": "This group cannot be connected.",
   "Закончить игру? Новые раунды добавить нельзя, сохранённые можно исправить.": "End play? Saved rounds can still be corrected, but new rounds cannot be added.",
   "Закончить игру": "End play",
   "Начать игру": "Start play",

@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
 from urllib.parse import quote
 import urllib.request
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -25,6 +26,7 @@ from miniapp_backend import MiniApp, menu_url, sync_menu_background
 from scoring import validate_scores
 from i18n import tr, trf, using_language, language, russian, format_label, included_label, local_keyboard, queued_text
 from moderation import ModerationUI
+from group_access import GroupAccess, GROUP_TYPES, SECOND_ADMIN_ID, active_member
 from format_rounds import KING_FIXED_LABEL
 from round_admin import LiveRoundUI
 from court_catalog import CourtCatalogUI, MAX_PHOTO_BYTES, crop_banner
@@ -142,18 +144,39 @@ class Telegram:
                          link_preview_options={"is_disabled": True}, **({"reply_markup": keyboard} if keyboard else {}), **extra)
 
 
+_telegram_role = ContextVar("telegram_access_role", default=None)
+
+
 class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
-    def __init__(self, store, api, owner, admins=(), group=None, username=None, levels=None):
+    def __init__(self, store, api, owner, admins=(), group=None, username=None, levels=None, *, lock_group=False):
         self.s, self.api, self.owner = store, api, owner
         self.admins = set(admins) | {owner}
         self.s.setting("result_admins", sorted(self.admins))
         self.group = group
+        self.access = GroupAccess(self) if lock_group else None
         self.username = username or "padel_escape_bot"
         self.levels = levels or DEFAULT_LEVELS
         self.mini_app_url = None
 
+    def is_admin(self, uid, member=None):
+        if uid not in self.admins or not self.access:
+            return uid in self.admins
+        if member is None:
+            role = _telegram_role.get()
+            if role and role[0] == uid:
+                member = role[1]
+            else:
+                bound = self.access.bound()
+                if not bound:
+                    return False
+                try:
+                    member = self.access.member(bound, uid)
+                except APIError:
+                    return False
+        return self.access.allowed_admin(uid, member)
+
     def admin(self, uid):
-        if uid not in self.admins:
+        if not self.is_admin(uid):
             raise RuleError(tr('Доступ только для администрации.'))
 
     def group_id(self):
@@ -186,7 +209,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 [(tr('Моё время 🎾'), "avail"), (tr('Хочу сыграть'), "interest")]]
         rows.append([("🇷🇺 Русский" if language() == "en" else "🇬🇧 English",
                       "lang:ru" if language() == "en" else "lang:en")])
-        if uid in self.admins:
+        if self.is_admin(uid):
             rows.append([(tr('Админка'), "admin")])
         if show_commands:
             rows.insert(0, [("Commands" if language() == "en" else "Команды", "commands")])
@@ -204,7 +227,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                      [(f"/rating · {tr('Мой Рейтинг 🏆')}", "ranking:all:0")]]
         else:
             rows.append([("Choose your level" if english else "Выбрать уровень", "commands_register")])
-        if uid in self.admins:
+        if self.is_admin(uid):
             rows.append([(f"/admin · {tr('Админка')}", "admin")])
         if registered:
             rows.append([(f"/start · {tr('Меню')}", "menu")])
@@ -494,7 +517,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
 
     def show_event(self, uid, eid):
         e = self.s.event(eid)
-        if e["status"] in ("draft", "trash") and uid not in self.admins:
+        if e["status"] in ("draft", "trash") and not self.is_admin(uid):
             raise RuleError(tr('Турнир ещё не опубликован.'))
         keyboard = self.event_keyboard(eid, e) if e["status"] not in ("draft", "trash") else (
             {"inline_keyboard": [[self.payment_button(e)]]} if self.payment_button(e) else None)
@@ -971,7 +994,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             nav.append(("→", f"ranking:{level}:{page+1}"))
         if nav:
             rows.append(nav)
-        if chat in self.admins:
+        if self.is_admin(chat):
             rows.append([(tr('Как считается рейтинг'), "rating_rules")])
         self.send(chat, "\n".join(text), kb(rows))
 
@@ -1533,7 +1556,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         if not private:
             if cmd == "/bind":
-                if uid != self.owner:
+                if self.access:
+                    if m.get("sender_chat") or not self.access.may_bind(m["chat"], uid):
+                        raise RuleError(tr('Эту группу нельзя привязать.'))
+                elif uid != self.owner:
                     raise RuleError(tr('Привязать группу может только владелец.'))
                 old = self.s.get_setting("group_id", self.group)
                 if old and int(old) != chat:
@@ -2013,7 +2039,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.show_event(uid, int(parts[1]))
         elif action == "list":
             eid = int(parts[1])
-            if self.s.event(eid)["status"] == "draft" and uid not in self.admins:
+            if self.s.event(eid)["status"] == "draft" and not self.is_admin(uid):
                 raise RuleError(tr('Турнир ещё не опубликован.'))
             text, keyboard = self.roster_text(eid, int(parts[2]))
             if q["message"].get("photo"):
@@ -2371,7 +2397,74 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         sender = callback.get("from") or message.get("from") or {}
         private = (message.get("chat") or {}).get("type") == "private"
         with using_language(self.s.chat_language(sender["id"]) if private and sender.get("id") else "ru"):
+            if not self.access:
+                return self._handle(update)
+            return self.handle_group_locked(update, message, sender, private)
+
+    def handle_group_locked(self, update, message, sender, private):
+        if change := update.get("my_chat_member"):
+            try:
+                self.access.bot_membership(change)
+            except APIError as exc:
+                cid = (change.get("chat") or {}).get("id")
+                if exc.code not in (400, 403):
+                    raise  # transient: retry the update without advancing the offset
+                if cid:
+                    try:
+                        self.api.call("leaveChat", chat_id=cid)
+                    except APIError as leave:
+                        if leave.code not in (400, 403):
+                            raise
+            return
+        bound = self.access.bound()
+        if change := update.get("chat_member"):
+            if bound and change.get("chat", {}).get("id") == bound:
+                return self._handle(update)
+            return
+        uid = sender.get("id")
+        if not uid or sender.get("is_bot"):
+            return
+        chat = message.get("chat") or {}
+        if not private:
+            if chat.get("type") not in GROUP_TYPES:
+                return
+            if chat.get("id") == bound:
+                return self._handle(update)
+            # A verified invitation to the named main group allows setup,
+            # not an automatic move away from the existing binding.
+            cmd = (message.get("text") or "").split()
+            name, _, destination = (cmd[0] if cmd else "").partition("@")
+            if (not update.get("callback_query") and not message.get("sender_chat")
+                    and name == "/bind" and (not destination or destination.casefold() == self.username.casefold())):
+                try:
+                    if self.access.may_bind(chat, uid):
+                        return self._handle(update)
+                except APIError:
+                    pass
+            return
+        if chat.get("id") != uid:
+            return
+        try:
+            member = self.access.member(bound, uid) if bound else {}
+        except APIError:
+            return self._locked_reply(update, uid, tr('Не удалось проверить членство в группе. Попробуйте чуть позже.'))
+        if not active_member(member):
+            return self._locked_reply(update, uid, tr('Бот доступен только участникам подключённой группы.'))
+        tag = _telegram_role.set((uid, member))
+        try:
             return self._handle(update)
+        finally:
+            _telegram_role.reset(tag)
+
+    def _locked_reply(self, update, uid, text):
+        try:
+            if q := update.get("callback_query"):
+                self.api.call("answerCallbackQuery", callback_query_id=q["id"], text=text, show_alert=True)
+            else:
+                self.send(uid, esc(text))
+        except APIError:
+            # An unapproved account must not be able to stall polling.
+            return
 
     def _handle(self, update):
         uid = None
@@ -2462,9 +2555,23 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             except (APIError, RuleError):
                 self.s.delay_roster_level_tag(tracked["chat_id"],tracked["user_id"],tracked["tag"])
 
+    def _can_notify(self, uid, staff=False):
+        if not self.access:
+            return not staff or uid in self.admins
+        if staff and uid not in self.admins:
+            return False
+        bound = self.access.bound()
+        if not bound:
+            return False
+        member = self.access.member(bound, uid)
+        return self.is_admin(uid, member) if staff else active_member(member)
+
     def deliver_vacancies(self):
         for n in self.s.vacancy_tasks():
             try:
+                if not self._can_notify(n['user_id']):
+                    self.s.vacancy_result(n, error="Group membership ended", permanent=True)
+                    continue
                 if n['message_id']:
                     self.edit('editMessageText', chat_id=n['user_id'], message_id=n['message_id'],
                               text=esc(n['text']), parse_mode='HTML', reply_markup=n['keyboard'])
@@ -2486,11 +2593,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         self.clean_stale_level_tags()
         for n in self.s.due_notifications():
-            if ((n["kind"] in ("payment_expiry", "payment_claim", "play_interest", "results_request") and n["user_id"] not in self.admins)
-                    or not self.s.notification_valid(n)):
+            if not self.s.notification_valid(n):
                 self.s.notification_result(n, "cancelled")
                 continue
             try:
+                staff = n["kind"] in ("payment_expiry", "payment_claim", "play_interest", "results_request")
+                if not self._can_notify(n["user_id"], staff):
+                    self.s.notification_result(n, "cancelled")
+                    continue
                 with using_language(self.s.chat_language(n["user_id"])):
                     keyboard = local_keyboard(json.loads(n["keyboard"])) if n["keyboard"] else kb([[(tr("Турниры"), "events")]])
                     text = (self.s.personal_result_message(n["event_id"], n["user_id"], updated=n["text"] == "updated")
@@ -2605,7 +2715,7 @@ def main():
     owner = os.environ.get("OWNER_ID", "")
     if not token or ":" not in token or not owner.isdigit() or int(owner) <= 0:
         raise SystemExit("Заполните BOT_TOKEN и OWNER_ID в .env. Токен нельзя публиковать.")
-    admins = sorted({1672677287} | {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()})
+    admins = (SECOND_ADMIN_ID,)
     group = os.environ.get("GROUP_ID")
     db_path = Path(os.environ.get("DB_PATH", "data/padel.sqlite3"))
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2645,7 +2755,7 @@ def main():
     webhook = api.call("getWebhookInfo")
     if webhook.get("url"):
         raise SystemExit("У бота уже настроен webhook. Отключите прежний сервис до запуска polling.")
-    app = App(store, api, int(owner), admins, int(group) if group else None, info["username"], levels)
+    app = App(store, api, int(owner), admins, int(group) if group else None, info["username"], levels, lock_group=True)
     app.bot_id = info["id"]
     try:
         configure_private_commands(api)
@@ -2680,12 +2790,23 @@ def main():
                                    os.environ.get("RENDER_EXTERNAL_URL"))
         sync_menu_background(api, app.mini_app_url)
     LOG.info("Bot started: @%s", info["username"])
+    LOG.info("Telegram access guard: enabled; authorized administrators: %d", len(app.admins))
+    if bound:
+        try:
+            binding = api.call("getChat", chat_id=int(bound))
+            LOG.info("Telegram group binding: %s",
+                     "PADEL ESCAPE DUBAI confirmed" if app.access.is_primary(binding)
+                     else "existing binding retained; main group not active")
+        except APIError:
+            LOG.info("Telegram group binding: existing binding retained; Telegram metadata unavailable")
+    else:
+        LOG.info("Telegram group binding: awaiting approved invitation")
     last_refresh = 0
     last_backup = 0
     while running:
         try:
             updates = api.call("getUpdates", offset=store.get_setting("offset", 0),
-                               timeout=10, allowed_updates=["message", "edited_message", "callback_query", "chat_member"])
+                               timeout=10, allowed_updates=["message", "edited_message", "callback_query", "chat_member", "my_chat_member"])
             for u in updates:
                 app.handle(u)
                 store.setting("offset", u["update_id"]+1)

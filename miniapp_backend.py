@@ -184,7 +184,7 @@ class MiniApp:
         data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
         self._reply(handler, code, data, "application/json; charset=utf-8", head)
 
-    def _payload(self, uid):
+    def _payload(self, uid, is_admin=None):
         store = self.app.s
         refs, played, scored = store.miniapp_calendar_metadata(uid)
         now = self.now() if self.now else time.time()
@@ -213,7 +213,7 @@ class MiniApp:
                  "status": event["status"], "capacity": int(event["capacity"] or 0),
                  "scoreboard": bool(published_score_event(event))}
             )
-        return {"viewer": {"admin": uid in self.app.admins,
+        return {"viewer": {"admin": (uid in self.app.admins if is_admin is None else is_admin),
                            "language": "en" if store.chat_language(uid) == "en" else "ru"},
                 "players": players, "formats": list(self.formats), "tournaments": tournaments}
 
@@ -274,9 +274,12 @@ class MiniApp:
             try:
                 group = self.app.group_id()
                 member = self.app.api.call("getChatMember", chat_id=group, user_id=uid)
+                admin_check = getattr(self.app, "is_admin", None)
+                is_admin = bool(_active_member(member) and (
+                    admin_check(uid, member) if admin_check else uid in self.app.admins))
                 if not _active_member(member):
                     status, payload = 403, {"error": "group_membership_required"}
-                elif (write or roster) and uid not in self.app.admins:
+                elif (write or roster) and not is_admin:
                     status, payload = 403, {"error":"admin_required"}
                 elif roster:
                     if write:
@@ -288,10 +291,10 @@ class MiniApp:
                 elif match:
                     eid = int(match[1])
                     payload = (self.scoring.change(uid,eid,self._score_body(handler)) if write
-                               else self.scoring.view(eid,uid in self.app.admins))
+                               else self.scoring.view(eid,is_admin))
                     status = 200
                 else:
-                    status, payload = 200, self._payload(uid)
+                    status, payload = 200, self._payload(uid, is_admin)
             except RosterRequestError as exc:
                 status, payload = exc.status, {"error": exc.code}
                 if exc.message:
