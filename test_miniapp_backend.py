@@ -6,10 +6,11 @@ import unittest
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from miniapp_backend import MiniApp, menu_url, sync_menu, telegram_user
+from core import Store
+from types import SimpleNamespace
 
 NOW = 1800000000
 TOKEN = "999:fake-token-used-only-in-unit-tests"
@@ -136,7 +137,7 @@ class MiniAppTests(unittest.TestCase):
             self.assertEqual(set(player), {"name", "level", "rating", "rank", "verified"})
         self.assertEqual([e["status"] for e in body["tournaments"]], ["published", "closed", "completed"])
         for event in body["tournaments"]:
-            self.assertEqual(set(event), {"id", "title", "format", "start", "location", "status", "capacity"})
+            self.assertEqual(set(event), {"id", "title", "format", "start", "location", "status", "capacity", "scoreboard"})
             self.assertIsInstance(event["start"], int)
         _, visitor = self.get("tma " + signed(uid=31))
         self.assertFalse(json.loads(visitor.wfile.getvalue())["viewer"]["admin"])
@@ -173,3 +174,112 @@ class MiniAppTests(unittest.TestCase):
         self.assertEqual(sync_menu(self.api, url), "verified")
         self.assertEqual(sync_menu(self.api, "https://other.onrender.com/miniapp/"), "preserved")
         self.assertEqual([x[0] for x in self.api.calls].count("setChatMenuButton"), 1)
+
+
+class MiniAppScoreTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.s=Store(Path(tmp.name)/"app.sqlite3",lambda:NOW)
+        self.group_api=FakeApi()
+        self.app=SimpleNamespace(s=self.s,api=self.group_api,admins={17},group_id=lambda:-1234)
+        self.mini=MiniApp(self.app,TOKEN,["Mexicano"],now=lambda:NOW)
+        self.event=self.s.save_event(17,dict(court="Casa",photo="fake",format="Mexicano",
+                                     start=NOW+3600,close_at=NOW+3000,duration=90,
+                                     capacity=12,location="https://example.com",price=0,currency="AED",
+                                     included="Water",levels=["C"]))
+        self.s.publish(17,self.event)
+        with self.s.db() as c:
+            c.execute("UPDATE events SET roster_msg=99 WHERE id=?",(self.event,))
+        for uid in (12345601,12345602,12345603,12345604,12345605,12345606,12345607,12345608):
+            self.s.touch_user(dict(id=uid,first_name="Member "+str(uid%100)),True)
+            self.s.register(uid,"","C")
+        for uid in (12345601,12345602,12345603,12345604,12345605):
+            self.s.join(self.event,uid,"go")
+        self.s.join(self.event,12345607,"queue")
+
+    def hit(self,uid=17,body=None):
+        r=FakeRequest(f"/miniapp/api/tournaments/{self.event}/scores","tma "+signed(uid=uid))
+        if body is not None:
+            raw=json.dumps(body).encode()
+            r.rfile=BytesIO(raw)
+            r.headers["Content-Length"]=str(len(raw))
+            r.headers["Content-Type"]="application/json"
+        self.assertTrue(self.mini.handle(r,write=body is not None))
+        return r.status,json.loads(r.wfile.getvalue())
+
+    def view(self):
+        status,body=self.hit()
+        self.assertEqual(status,200)
+        return body
+
+    def suggest(self,view,target,variant=0):
+        edit=view["edit"]
+        status,body=self.hit(body=dict(action="suggest",revision=edit["revision"],roster=edit["roster"],
+                                      round=target,variant=variant))
+        self.assertEqual(status,200,body)
+        return body
+
+    def submit(self,view,action,**extra):
+        edit=view["edit"]
+        return self.hit(body=dict(action=action,revision=edit["revision"],roster=edit["roster"],**extra))
+
+    def test_live_http_path_admin_edit_member_reads_and_no_private_identifiers(self):
+        original=self.view()
+        self.assertEqual(original["confirmed"],5)
+        self.assertEqual(original["rounds"],[])
+        first=self.suggest(original,1)
+        self.assertEqual(len(first["matches"]),1)
+        self.assertEqual(len(first["bench"]),1)
+        variant=self.suggest(original,1,1)
+        self.assertNotEqual(first["matches"],variant["matches"])
+        self.assertEqual(self.s.live_rounds(self.event)["rounds"],[])
+        values=[dict(m,score_a=12,score_b=9) for m in first["matches"]]
+        proposal=dict(action="save",revision=original["edit"]["revision"],roster=original["edit"]["roster"],
+                      round=1,matches=values)
+        self.assertEqual(self.hit(12345607,proposal)[0],403)
+        self.assertEqual(self.s.live_rounds(self.event)["rounds"],[])
+        self.assertEqual(self.hit(body=proposal)[0],200)
+        self.assertEqual(self.s.live_rounds(self.event)["rounds"][0]["matches"][0]["score_a"],12)
+        status, member=self.hit(12345601)
+        self.assertEqual(status,200)
+        self.assertNotIn("edit",member)
+        self.assertEqual(member["rounds"][0]["matches"][0]["score_b"],9)
+        self.assertNotIn("1234560",json.dumps(member))
+        self.assertNotIn("1234560",json.dumps(self.view()))
+        self.assertEqual(self.hit(body=proposal)[0],409)
+        latest=self.view()
+        values=[dict(m,score_a=10,score_b=11) for m in latest["edit"]["rounds"][0]["matches"]]
+        self.assertEqual(self.submit(latest,"save",round=1,matches=values)[0],200)
+        self.assertEqual(self.s.live_rounds(self.event)["rounds"][0]["matches"][0]["score_a"],10)
+        self.group_api.member={"status":"left"}
+        self.assertEqual(self.hit(12345601)[0],403)
+        self.assertEqual(self.hit(17,proposal)[0],403)
+
+    def test_confirmed_roster_changes_before_close_and_stale_draw_cannot_write(self):
+        original=self.view()
+        related=self.suggest(original,1)
+        for uid in (12345606,12345607,12345608):
+            self.s.join(self.event,uid,"go")
+        stored_scores=[dict(m,score_a=13,score_b=8) for m in related["matches"]]
+        self.assertEqual(self.submit(original,"save",round=1,matches=stored_scores)[0],409)
+        latest=self.view()
+        planned=self.suggest(latest,1)
+        self.assertEqual(len(planned["matches"]),2)
+        self.assertFalse(planned["bench"])
+        rescored=[dict(m,score_a=13,score_b=8) for m in planned["matches"]]
+        self.assertEqual(self.submit(latest,"save",round=1,matches=rescored)[0],200)
+        second=self.view()
+        suggest2=self.suggest(second,2)
+        variant2=self.suggest(second,2,1)
+        self.assertNotEqual(suggest2["matches"],variant2["matches"])
+        fake=[dict(m,score_a=10,score_b=11) for m in suggest2["matches"]]
+        fake[1]["a"]=fake[0]["a"]
+        self.assertEqual(self.submit(second,"save",round=2,matches=fake)[0],409)
+        self.assertEqual(len(self.s.live_rounds(self.event)["rounds"]),1)
+
+    def test_cancelled_tournament_does_not_expose_rounds(self):
+        with self.s.db() as c:
+            c.execute("UPDATE events SET status='cancelled' WHERE id=?",(self.event,))
+        self.assertEqual(self.hit()[0],404)
+        self.assertEqual(self.hit(12345601)[0],404)
