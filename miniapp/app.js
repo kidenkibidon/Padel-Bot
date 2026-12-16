@@ -1,8 +1,8 @@
 (() => {
   "use strict";
   const t = {
-    ru: {heads:"Матч-центр",sub:"Турниры, игроки и клубный рейтинг.",events:"Турниры",players:"Игроки",format:"Формат",allFormats:"Все форматы",allLevels:"Все",search:"Поиск по имени",level:"Уровень",rank:"Место",name:"Игрок",rating:"Рейтинг",verified:"Уровень подтверждён",emptyEvents:"Нет турниров по этому фильтру.",emptyPlayers:"Нет игроков по этому фильтру.",loading:"Подключаемся к боту…",noTelegram:"Открой Mini App в Telegram",noTelegramBody:"Для просмотра клубных данных открой приложение из бота Padel Escape.",unauthorized:"Не удалось проверить доступ",unauthorizedBody:"Закрой приложение и открой его заново из бота. Если ошибка повторится, проверь, что ты в группе Padel Escape.",problem:"Не удалось загрузить данные",problemBody:"Сервер может ещё запускаться. Попробуй снова через несколько секунд.",retry:"Повторить",registeredOrganizer:"Создание турнира и ввод счёта пока в админке бота.",openBot:"Открыть админку бота",eventStatuses:{published:"Запись открыта",closed:"Запись закрыта",complete:"Завершён",completed:"Завершён",finished:"Завершён"},locale:"ru-RU"},
-    en: {heads:"Match center",sub:"Tournaments, players and club rankings.",events:"Tournaments",players:"Players",format:"Format",allFormats:"All formats",allLevels:"All",search:"Search by name",level:"Level",rank:"Place",name:"Player",rating:"Rating",verified:"Level verified",emptyEvents:"No tournaments match this filter.",emptyPlayers:"No players match this filter.",loading:"Connecting to the bot…",noTelegram:"Open the Mini App in Telegram",noTelegramBody:"Launch it from the Padel Escape bot to see club data.",unauthorized:"Access could not be verified",unauthorizedBody:"Close the app and open it from the bot. If the problem persists, check your Padel Escape group membership.",problem:"Could not load data",problemBody:"The server may still be starting. Try again in a few seconds.",retry:"Retry",registeredOrganizer:"Tournament creation and scoring remain in the bot’s admin menu.",openBot:"Open bot admin",eventStatuses:{published:"Registration open",closed:"Registration closed",complete:"Completed",completed:"Completed",finished:"Completed"},locale:"en-GB"},
+    ru: {heads:"Матч-центр",sub:"Турниры, игроки и клубный рейтинг.",events:"Турниры",players:"Игроки",format:"Формат",allFormats:"Все форматы",allLevels:"Все",search:"Поиск по имени",level:"Уровень",rank:"Место",name:"Игрок",rating:"Рейтинг",verified:"Уровень подтверждён",emptyEvents:"Нет турниров по этому фильтру.",emptyPlayers:"Нет игроков по этому фильтру.",loading:"Подключаемся к боту…",noTelegram:"Открой Mini App в Telegram",noTelegramBody:"Для просмотра клубных данных открой приложение из бота Padel Escape.",unauthorized:"Не удалось проверить доступ",unauthorizedBody:"Закрой приложение и открой его заново из бота. Если ошибка повторится, проверь, что ты в группе Padel Escape.",problem:"Не удалось загрузить данные",problemBody:"Сервер может ещё запускаться. Попробуй снова через несколько секунд.",retry:"Повторить",openBot:"Открыть админку бота",eventStatuses:{published:"Запись открыта",closed:"Запись закрыта",complete:"Завершён",completed:"Завершён",finished:"Завершён"},locale:"ru-RU"},
+    en: {heads:"Match center",sub:"Tournaments, players and club rankings.",events:"Tournaments",players:"Players",format:"Format",allFormats:"All formats",allLevels:"All",search:"Search by name",level:"Level",rank:"Place",name:"Player",rating:"Rating",verified:"Level verified",emptyEvents:"No tournaments match this filter.",emptyPlayers:"No players match this filter.",loading:"Connecting to the bot…",noTelegram:"Open the Mini App in Telegram",noTelegramBody:"Launch it from the Padel Escape bot to see club data.",unauthorized:"Access could not be verified",unauthorizedBody:"Close the app and open it from the bot. If the problem persists, check your Padel Escape group membership.",problem:"Could not load data",problemBody:"The server may still be starting. Try again in a few seconds.",retry:"Retry",openBot:"Open bot admin",eventStatuses:{published:"Registration open",closed:"Registration closed",complete:"Completed",completed:"Completed",finished:"Completed"},locale:"en-GB"},
   };
   const formatNames = new Map([
     ["Тренировка","Training"],["Матчи","Matches"],["Парные","Fixed pairs"],
@@ -45,12 +45,14 @@
     $("sections").setAttribute("aria-label",language === "ru" ? "Разделы" : "Sections");
   }
   function showTab(selected) {
+    if (selected!=="events") closeScores();
     for (const id of ["events","players"]) {
       $(id).hidden = id !== selected;
       $("show-"+id).setAttribute("aria-pressed",String(id === selected));
     }
   }
   function renderEvents() {
+    closeScores();
     const selection = $("format").value;
     const events = asList(data.tournaments).filter(event => !selection || clean(event.format) === selection);
     $("event-list").replaceChildren(...events.map(event => {
@@ -62,10 +64,278 @@
       if (meta.length) card.append(create("p","",meta.join(" · ")));
       const status = copy().eventStatuses[clean(event.status)];
       if (typeof status === "string") card.append(create("p","state",status));
+      if (event.scoreboard===true && Number.isSafeInteger(event.id) && event.id>0) scorePicker(event,card);
       return card;
     }));
     literal($("event-count"),String(events.length));
     literal($("events-empty"),copy().emptyEvents).hidden = events.length !== 0;
+  }
+  const scoreWords = {
+    ru: {open:"Счёт и раунды",close:"Свернуть счёт",loading:"Загрузка счёта…",none:"Счёт пока не внесён.",standings:"Текущая таблица",round:"Раунд",court:"Корт",refresh:"Обновить",next:"Следующий раунд",edit:"Исправить",shuffle:"Перемешать",add:"Добавить корт",remove:"Убрать корт",cancel:"Отмена",save:"Сохранить счёт",saved:"Счёт сохранён.",final:"Завершить и начислить рейтинг",recalc:"Пересчитать рейтинг",finalCheck:"Подтвердить результаты и пересчитать рейтинг?",finalized:"Результаты учтены в рейтинге.",dirty:"Счёт исправлен. Чтобы обновить рейтинг, подтверди результаты ещё раз.",scoreA:"Счёт команды А",scoreB:"Счёт команды Б",teamA:"Команда А",teamB:"Команда Б",choose:"Игрок",confirmed:"Подтверждено",bench:"Вне кортов в этом раунде",notEnough:"Для авто нужно по 4 игрока на корт. Можно подождать записи или заполнить состав вручную.",fixedHint:"Пары остаются прежними там, где этого требуют правила формата.",discard:"Заменить состав и сбросить введённый счёт в форме? Сохранённый раунд не изменится, пока не нажмёшь «Сохранить».",change:"Состав или раунды уже изменились. Обнови счёт и открой раунд заново.",invalid:"Проверь состав и счёт: 4 разных игрока на корт, никто не играет на двух кортах.",failure:"Не удалось обновить счёт. Попробуй ещё раз.",scoreTotal:"Нужна сумма очков",unchanged:"Другая раскладка недоступна без изменения правил формата."},
+    en: {open:"Scores and rounds",close:"Close scoreboard",loading:"Loading scores…",none:"No scores have been saved yet.",standings:"Current standings",round:"Round",court:"Court",refresh:"Refresh",next:"Next round",edit:"Edit",shuffle:"Reshuffle",add:"Add court",remove:"Remove court",cancel:"Cancel",save:"Save scores",saved:"Scores saved.",final:"Finalize and update ratings",recalc:"Recalculate ratings",finalCheck:"Confirm the results and recalculate ratings?",finalized:"Results are included in the ratings.",dirty:"Scores were edited. Confirm the results again to update the ratings.",scoreA:"Team A score",scoreB:"Team B score",teamA:"Team A",teamB:"Team B",choose:"Player",confirmed:"Confirmed",bench:"Not on court this round",notEnough:"An automatic draw needs four players per court. Wait for more registrations or choose the teams manually.",fixedHint:"Teams stay fixed where the format requires it.",discard:"Replace the draft teams and clear all scores in this form? The saved round won't change until you press Save.",change:"The roster or rounds have changed. Refresh and reopen the round.",invalid:"Check teams and scores: four unique players per court, with no player on two courts.",failure:"Could not update the score. Please try again.",scoreTotal:"Required total points",unchanged:"No different draw is available without changing the format rules."}
+  };
+  const scores = () => scoreWords[language];
+  const makeButton = (label, fn, klass="score-button") => {
+    const b = create("button",klass,label);
+    b.type="button";
+    b.addEventListener("click",fn);
+    return b;
+  };
+  let opened = null;
+  function closeScores() {
+    if (!opened) return;
+    clearInterval(opened.timer);
+    opened.panel.hidden = true;
+    opened.button.textContent = scores().open;
+    opened.button.setAttribute("aria-expanded","false");
+    opened = null;
+  }
+  async function scoreFetch(id, body) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(),25000);
+    try {
+      const headers = {Authorization:"tma "+clean(tg?.initData),Accept:"application/json"};
+      if (body) headers["Content-Type"] = "application/json";
+      const r = await fetch("/miniapp/api/tournaments/"+id+"/scores", {
+        method:body?"POST":"GET",body:body?JSON.stringify(body):undefined,headers,
+        cache:"no-store",credentials:"omit",redirect:"error",signal:ctrl.signal
+      });
+      const result=await r.json();
+      if (!r.ok) throw result;
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function scoreFailure(err) {
+    if (err?.error==="rounds_changed" || err?.error==="roster_changed") return scores().change;
+    if (err?.error==="invalid_round" || err?.error==="invalid_score") return scores().invalid;
+    if (err?.error==="invalid_score_total") return scores().scoreTotal;
+    return clean(err?.message) || scores().failure;
+  }
+  async function refreshScores(state, quiet=false) {
+    if (state.busy || opened!==state || state.form) return;
+    state.busy=true;
+    if (!quiet) literal(state.notice,scores().loading);
+    try {
+      const value = await scoreFetch(state.id);
+      if (opened!==state) return;
+      const signature=JSON.stringify(value);
+      if (state.signature!==signature || !quiet) {
+        state.board=value;
+        state.signature=signature;
+        renderScoreBoard(state);
+      }
+      if (!quiet) literal(state.notice,"");
+    } catch (err) {
+      if (opened===state && !quiet) literal(state.notice,scoreFailure(err));
+    } finally {
+      state.busy=false;
+    }
+  }
+  function scorePicker(event,card) {
+    const panel=create("section","score-panel");
+    panel.id="score-"+event.id;
+    panel.hidden=true;
+    const button = makeButton(scores().open,()=>{
+      if (opened?.id===event.id) {closeScores();return;}
+      closeScores();
+      const notice=create("p","score-notice",scores().loading);
+      notice.setAttribute("role","status");
+      const content=create("div","score-content");
+      panel.replaceChildren(notice,content);
+      panel.hidden=false;
+      button.textContent=scores().close;
+      button.setAttribute("aria-expanded","true");
+      const state={id:event.id,panel,button,notice,content};
+      opened=state;
+      state.timer=setInterval(()=>{ if(!document.hidden && !data?.viewer?.admin) void refreshScores(state,true); },12000);
+      void refreshScores(state);
+    });
+    button.setAttribute("aria-controls",panel.id);
+    button.setAttribute("aria-expanded","false");
+    card.append(button,panel);
+  }
+  function renderScoreBoard(state) {
+    const board=state.board;
+    if (!board) return;
+    const out=[];
+    const actions=create("div","score-actions");
+    actions.append(makeButton(scores().refresh,()=>void refreshScores(state)));
+    if (board.edit && board.edit.can_add) {
+      actions.append(makeButton(scores().next,()=>void openScoreForm(state,board.rounds.length+1)));
+    }
+    out.push(actions);
+    out.push(create("p","score-meta",scores().confirmed+": "+board.confirmed));
+    if (board.dirty) out.push(create("p","score-meta",scores().dirty));
+    else if (board.finalized) out.push(create("p","score-meta",scores().finalized));
+    if (!board.rounds.length) out.push(create("p","score-meta",scores().none));
+    for (const rd of board.rounds.slice().reverse()) {
+      const block=create("section","round-card");
+      const head=create("div","score-actions");
+      head.append(create("h4","",scores().round+" "+rd.round));
+      if (board.edit) head.append(makeButton(scores().edit,()=>void openScoreForm(state,rd.round)));
+      block.append(head);
+      rd.matches.forEach((m,i)=>{
+        const row=create("div","score-line");
+        row.append(create("span","",scores().court+" "+(i+1)),
+          create("span","",m.a.join(" + ")),create("strong","",m.score_a+" : "+m.score_b),
+          create("span","",m.b.join(" + ")));
+        block.append(row);
+      });
+      out.push(block);
+    }
+    if (board.standings.length) {
+      const table=create("section","round-card");
+      table.append(create("h4","",scores().standings));
+      for(const r of board.standings) {
+        const row=create("div","score-actions");
+        row.append(create("span","",r.rank+". "+r.name),create("strong","",String(r.points)));
+        table.append(row);
+      }
+      out.push(table);
+    }
+    if (board.edit?.can_finalize && (!board.finalized || board.dirty)) {
+      out.push(makeButton(board.finalized?scores().recalc:scores().final,()=>{
+        if (window.confirm(scores().finalCheck)) void submitScoreChange(state,{action:"finalize"});
+      }));
+    }
+    state.content.replaceChildren(...out);
+  }
+  const blankMatch = () => ({a:["",""],b:["",""],score_a:null,score_b:null});
+  async function openScoreForm(state, round) {
+    if (state.busy || !state.board.edit || opened!==state) return;
+    const stored=state.board.edit.rounds.find(r=>r.round===round);
+    state.form={round,matches:stored?stored.matches.map(m=>({...m,a:[...m.a],b:[...m.b]})):[],variant:0,bench:[],
+      existing:!!stored};
+    literal(state.notice,"");
+    if (stored) renderScoreForm(state);
+    else await suggestScores(state,false);
+  }
+  async function suggestScores(state, varied) {
+    if (state.busy || !state.form) return;
+    const form=state.form;
+    if (varied && form.matches.some(m=>m.score_a!==null || m.score_b!==null)
+        && !window.confirm(scores().discard)) return;
+    state.busy=true;
+    literal(state.notice,scores().loading);
+    renderScoreForm(state);
+    try {
+      const edit=state.board.edit;
+      if (varied) form.variant=(form.variant%9999)+1;
+      const proposal=await scoreFetch(state.id,{action:"suggest",round:form.round,
+        revision:edit.revision,roster:edit.roster,variant:form.variant});
+      if (opened!==state || state.form!==form) return;
+      const old=form.matches.map(m=>[m.a,m.b]);
+      const fresh=proposal.matches.map(m=>[m.a,m.b]);
+      if (proposal.matches.length && (!varied || JSON.stringify(old)!==JSON.stringify(fresh))) {
+        form.matches=proposal.matches;
+        form.bench=proposal.bench;
+        literal(state.notice,"");
+      } else {
+        if (!form.matches.length) form.matches=[blankMatch()];
+        form.bench=proposal.matches.length ? proposal.bench : [];
+        literal(state.notice,proposal.matches.length?scores().unchanged:scores().notEnough);
+      }
+    } catch (err) {
+      if (!form.matches.length) form.matches=[blankMatch()];
+      literal(state.notice,scoreFailure(err));
+    } finally {
+      state.busy=false;
+      if (opened===state && state.form===form) renderScoreForm(state);
+    }
+  }
+  function renderScoreForm(state) {
+    const form=state.form, edit=state.board.edit;
+    const out=[create("h4","",scores().round+" "+form.round)];
+    const toolbar=create("div","score-actions");
+    const shuffle=makeButton(scores().shuffle,()=>void suggestScores(state,true));
+    shuffle.disabled=state.busy;
+    const quit=makeButton(scores().cancel,()=>{
+      state.form=null;
+      literal(state.notice,"");
+      renderScoreBoard(state);
+    });
+    quit.disabled=state.busy;
+    toolbar.append(shuffle,quit);
+    out.push(toolbar);
+    if (form.bench.length) out.push(create("p","score-meta",scores().bench+": "+form.bench.join(", ")));
+    if (edit.kind.includes("fixed")) out.push(create("p","score-meta",scores().fixedHint));
+    if (edit.point_limit && !form.existing) out.push(create("p","score-meta",scores().scoreTotal+": "+edit.point_limit));
+    form.matches.forEach((m,i)=>{
+      const field=create("fieldset","round-card");
+      field.disabled=state.busy;
+      field.append(create("legend","",scores().court+" "+(i+1)));
+      for (const side of ["a","b"]) {
+        const upper=side.toUpperCase();
+        for (let j=0;j<2;j++) {
+          const label=create("label","score-field");
+          label.append(create("span","",scores()["team"+upper]+" · "+(j+1)));
+          const select=create("select");
+          const options=edit.candidates.filter(p=>p.confirmed || form.existing);
+          putOptions(select,options.map(p=>p.key),scores().choose,
+            key=>options.find(p=>p.key===key)?.name || "—");
+          select.value=m[side][j];
+          select.addEventListener("change",()=>{m[side][j]=select.value;});
+          label.append(select);
+          field.append(label);
+        }
+        const scoreLabel=create("label","score-field");
+        scoreLabel.append(create("span","",scores()["score"+upper]));
+        const input=create("input");
+        input.type="number"; input.min="0"; input.max="999"; input.step="1"; input.inputMode="numeric";
+        input.value=m["score_"+side]===null?"":String(m["score_"+side]);
+        input.addEventListener("input",()=>{m["score_"+side]=input.value===""?null:input.valueAsNumber;});
+        scoreLabel.append(input);
+        field.append(scoreLabel);
+      }
+      if (form.matches.length>1) field.append(makeButton(scores().remove,()=>{
+        form.matches.splice(i,1);
+        renderScoreForm(state);
+      }));
+      out.push(field);
+    });
+    const saveOptions=create("div","score-actions");
+    if (form.matches.length<(form.existing && edit.kind!=="match"?6:edit.courts)) {
+      const add=makeButton(scores().add,()=>{form.matches.push(blankMatch());renderScoreForm(state);});
+      add.disabled=state.busy;
+      saveOptions.append(add);
+    }
+    const save=makeButton(scores().save,()=>{
+      const refs=form.matches.flatMap(m=>m.a.concat(m.b));
+      if (refs.some(x=>!x)||new Set(refs).size!==refs.length||form.matches.some(m=>
+        !Number.isInteger(m.score_a)||!Number.isInteger(m.score_b)||
+        m.score_a<0||m.score_b<0||m.score_a>999||m.score_b>999||m.score_a+m.score_b===0)) {
+        literal(state.notice,scores().invalid);
+        return;
+      }
+      void submitScoreChange(state,{action:"save",round:form.round,matches:form.matches});
+    });
+    save.disabled=state.busy;
+    saveOptions.append(save);
+    out.push(saveOptions);
+    state.content.replaceChildren(...out);
+  }
+  async function submitScoreChange(state, details) {
+    if (state.busy || !state.board.edit) return;
+    state.busy=true;
+    literal(state.notice,scores().loading);
+    if (state.form) renderScoreForm(state);
+    try {
+      const {revision,roster}=state.board.edit;
+      const board=await scoreFetch(state.id,{...details,revision,roster});
+      if (opened!==state) return;
+      state.board=board;
+      state.signature=JSON.stringify(board);
+      state.form=null;
+      renderScoreBoard(state);
+      literal(state.notice,details.action==="finalize"?scores().finalized:scores().saved);
+    } catch (err) {
+      if (opened===state) literal(state.notice,scoreFailure(err));
+    } finally {
+      state.busy=false;
+      if (opened===state && state.form) renderScoreForm(state);
+    }
   }
   const ratingNumber = new Intl.NumberFormat("en-US",{minimumFractionDigits:3,maximumFractionDigits:3,useGrouping:false});
   function renderPlayers() {
@@ -107,7 +377,7 @@
       const link = create("a","",copy().openBot);
       link.href = botLink;
       if (tg && typeof tg.openTelegramLink === "function") link.addEventListener("click", e => {e.preventDefault();tg.openTelegramLink(botLink);});
-      organizer.replaceChildren(document.createTextNode(copy().registeredOrganizer+" "),link);
+      organizer.replaceChildren(link);
     }
     renderEvents();
     renderPlayers();
