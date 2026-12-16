@@ -283,3 +283,29 @@ class MiniAppScoreTests(unittest.TestCase):
             c.execute("UPDATE events SET status='cancelled' WHERE id=?",(self.event,))
         self.assertEqual(self.hit()[0],404)
         self.assertEqual(self.hit(12345601)[0],404)
+
+    def test_finalized_round_correction_uses_same_rating_ledger_and_no_extra_game(self):
+        for target in range(1,6):
+            board=self.view()
+            proposed=self.suggest(board,target)
+            scores=[dict(m,score_a=12,score_b=9) for m in proposed["matches"]]
+            status,body=self.submit(board,"save",round=target,matches=scores)
+            self.assertEqual(status,200,body)
+        before_final=self.view()
+        self.assertTrue(before_final["edit"]["can_finalize"])
+        status,done=self.submit(before_final,"finalize")
+        self.assertEqual(status,200,done)
+        self.assertTrue(done["finalized"])
+        self.assertFalse(done["edit"]["can_add"])
+        self.assertTrue(self.s.results(self.event))
+        participants=set(self.s.results(self.event))
+        ratings_count={uid:self.s.rating_profile(uid)["rated_events"] for uid in participants}
+        scores=[dict(m,score_a=8,score_b=13) for m in done["edit"]["rounds"][0]["matches"]]
+        status,after_edit=self.submit(done,"save",round=1,matches=scores)
+        self.assertEqual(status,200,after_edit)
+        self.assertTrue(after_edit["dirty"])
+        status,recalculated=self.submit(after_edit,"finalize")
+        self.assertEqual(status,200,recalculated)
+        self.assertFalse(recalculated["dirty"])
+        self.assertEqual(set(self.s.results(self.event)),participants)
+        self.assertEqual({uid:self.s.rating_profile(uid)["rated_events"] for uid in participants},ratings_count)
