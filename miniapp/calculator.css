@@ -1,0 +1,10 @@
+.padel-calc-launch{margin:-.55rem 0 .95rem;width:100%;border-color:#c4d9ce}
+.padel-calculator{width:min(32rem,calc(100% - 24px));max-height:calc(100dvh - 24px);margin:auto;border:1px solid var(--line);border-radius:14px;padding:16px;overflow:auto;background:var(--white);color:var(--ink)}
+.padel-calculator::backdrop{background:#172821a8}
+.padel-calc-top{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+.padel-calc-top h2{margin:0;font-size:1.24rem}.padel-calc-top button{margin:0}
+.padel-calc-fields,.padel-calc-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+.padel-calc-range,.padel-calc-hint{font-size:.78rem;color:var(--sub)}.padel-calc-hint{line-height:1.45}
+.padel-calc-summary{margin:.3rem 0}.padel-calc-summary div{padding:8px;background:#edf3ed;border-radius:7px}
+.padel-calc-summary dt{font-size:.75rem}.padel-calc-summary dd{font-size:1.1rem;font-weight:700;margin:3px 0 0}
+.padel-projected{border-style:dashed}
