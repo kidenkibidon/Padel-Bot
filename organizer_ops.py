@@ -32,6 +32,37 @@ class OrganizerOps:
                 code = "P-" + secrets.token_hex(4).upper()
                 c.execute("INSERT OR IGNORE INTO player_refs VALUES(?,?)", (uid, code))
 
+    def miniapp_calendar_metadata(self, viewer):
+        """Stable club references plus private participation evidence for this viewer."""
+        with self.db() as c:
+            refs = dict((r[0], r[1]) for r in c.execute("SELECT user_id,code FROM player_refs"))
+            known = set(refs.values())
+            missing = [r[0] for r in c.execute("""
+                SELECT u.id FROM users u LEFT JOIN player_refs p ON p.user_id=u.id
+                LEFT JOIN player_ratings r ON r.user_id=u.id
+                WHERE p.user_id IS NULL AND (u.level IS NOT NULL OR COALESCE(r.rated_events,0)>0)
+            """)]
+            new = []
+            for uid in missing:
+                while True:
+                    code = "P-" + secrets.token_hex(4).upper()
+                    if code not in known:
+                        break
+                known.add(code)
+                refs[uid] = code
+                new.append((uid, code))
+            if new:
+                c.executemany("INSERT INTO player_refs(user_id,code) VALUES(?,?)", new)
+            # A confirmed booking alone is not evidence of attendance. The round
+            # payload uses JSON player refs with strict quotes, not substring IDs.
+            played = {r[0] for r in c.execute("""
+                SELECT event_id FROM event_results WHERE user_id=?
+                UNION SELECT event_id FROM live_tournament_rounds
+                    WHERE instr(matches, json_quote('p:' || ?)) > 0
+            """, (viewer, viewer))}
+            scored = {r[0] for r in c.execute("SELECT DISTINCT event_id FROM live_tournament_rounds")}
+        return refs, played, scored
+
     def player_by_ref(self, code):
         with self.db() as c:
             row = c.execute("SELECT user_id FROM player_refs WHERE code=?", (code.strip().upper(),)).fetchone()
