@@ -99,6 +99,42 @@ class DomainTests(unittest.TestCase):
         only_row, = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
         self.assertEqual(only_row[0]["web_app"], {"url": self.app.mini_app_url})
 
+    def test_commands_button_opens_private_player_menu_and_hides_admin_from_players(self):
+        self.app.mini_app_url = "https://test.example/miniapp/"
+        self.app.handle({"message": {"from": {"id": 1, "first_name": "Player"},
+            "chat": {"id": 1, "type": "private"}, "text": "/start"}})
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertIn({"text": "Команды", "callback_data": "commands"}, [b for row in rows for b in row])
+        self.repeat_click("commands", uid=1)
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertTrue(any(b.get("callback_data") == "events" for row in rows for b in row))
+        self.assertFalse(any(b.get("callback_data") == "admin" for row in rows for b in row))
+        self.assertEqual(rows[0][0]["web_app"]["url"], self.app.mini_app_url)
+        self.s.touch_user({"id": 999, "first_name": "Owner"}, True)
+        self.s.register(999, "", "C")
+        self.repeat_click("commands", uid=999)
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertTrue(any(b.get("callback_data") == "admin" for row in rows for b in row))
+        self.s.setting("language:1", "en")
+        self.app.handle({"message": {"from": {"id": 1, "first_name": "Player"},
+            "chat": {"id": 1, "type": "private"}, "text": "/start"}})
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertIn({"text": "Commands", "callback_data": "commands"}, [b for row in rows for b in row])
+
+    def test_commands_during_registration_preserves_tournament_invite(self):
+        uid = 77
+        self.app.handle({"message": {"from": {"id": uid, "first_name": "New"},
+            "chat": {"id": uid, "type": "private"}, "text": f"/start ego_{self.eid}"}})
+        before = self.s.session(uid)
+        self.assertEqual(before["pending"], ["go", self.eid])
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertTrue(any(b.get("callback_data") == "commands" for row in rows for b in row))
+        self.repeat_click("commands", uid=uid)
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertTrue(any(b.get("callback_data") == "commands_register" for row in rows for b in row))
+        self.repeat_click("commands_register", uid=uid)
+        self.assertEqual(self.s.session(uid), before)
+
     def test_optional_nickname_changes_only_public_label(self):
         self.s.join(self.eid, 1, "go")
         before = self.s.rating_profile(1)
