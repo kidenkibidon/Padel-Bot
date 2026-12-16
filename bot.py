@@ -179,7 +179,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             raise RuleError(tr('Шапка не сохранилась. Пришлите фото ещё раз.'))
         return photos[-1]["file_id"]
 
-    def menu(self, uid):
+    def menu(self, uid, show_commands=False):
         rows = [[(tr('Ближайшие турниры'), "events"), (tr('Мои регистрации'), "mine")],
                 [(tr('Моя очередь'), "waiting"), (tr('Мой профиль'), "profile")],
                 [(tr('Мой Рейтинг 🏆'), "ranking:all:0"), (tr('Мои результаты'), "history:0")],
@@ -188,10 +188,30 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                       "lang:ru" if language() == "en" else "lang:en")])
         if uid in self.admins:
             rows.append([(tr('Админка'), "admin")])
+        if show_commands:
+            rows.insert(0, [("Commands" if language() == "en" else "Команды", "commands")])
         keyboard = kb(rows)
         if self.mini_app_url:
             keyboard["inline_keyboard"].insert(0, self.mini_app_button())
         return self.send(uid, tr('🎾 <b>PADEL ESCAPE</b>\nВыберите действие:'), keyboard)
+
+    def open_commands(self, uid):
+        english = language() == "en"
+        registered = bool((self.s.user(uid) or {}).get("level"))
+        rows = [[(f"/tournaments · {tr('Ближайшие турниры')}", "events")]]
+        if registered:
+            rows += [[(f"/my · {tr('Мои регистрации')}", "mine")],
+                     [(f"/rating · {tr('Мой Рейтинг 🏆')}", "ranking:all:0")]]
+        else:
+            rows.append([("Choose your level" if english else "Выбрать уровень", "commands_register")])
+        if uid in self.admins:
+            rows.append([(f"/admin · {tr('Админка')}", "admin")])
+        if registered:
+            rows.append([(f"/start · {tr('Меню')}", "menu")])
+        keyboard = kb(rows)
+        if self.mini_app_url:
+            keyboard["inline_keyboard"].insert(0, self.mini_app_button())
+        return self.send(uid, "<b>Commands</b>" if english else "<b>Команды</b>", keyboard)
 
     def mini_app_button(self):
         label = "🎾 Open Mini App" if language() == "en" else "🎾 Открыть Mini App"
@@ -589,6 +609,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         rows = [[(f"{level} · {LEVEL_START_RATINGS[level]:.3f}", f"level_v2:{level}")] for level in self.levels]
         rows.append([("🇷🇺 Русский" if language() == "en" else "🇬🇧 English",
                       "lang:ru" if language() == "en" else "lang:en")])
+        rows.append([("Commands" if language() == "en" else "Команды", "commands")])
         self.send(uid, tr('Выберите свой стартовый уровень игры. Далее числовой рейтинг и буквенный уровень будут обновляться по результатам турниров.'), kb(rows))
 
     def admin_menu(self, uid):
@@ -1521,13 +1542,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     pass
             if not self.s.user(uid)["level"]:
                 self.start_registration(uid, pending)
-            else:
+            elif pending:
                 self.menu(uid)
-                if pending:
-                    if pending[0] == "view":
-                        self.show_event(uid, pending[1])
-                    else:
-                        self.choice(uid, pending[1], pending[0])
+                if pending[0] == "view":
+                    self.show_event(uid, pending[1])
+                else:
+                    self.choice(uid, pending[1], pending[0])
+            else:
+                self.menu(uid, show_commands=True)
             return
         if cmd == "/admin":
             self.pause_wizard(uid)
@@ -1821,7 +1843,16 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif action == "rep":
             self.repeat_callback(uid, parts)
         elif action == "menu":
-            self.menu(uid)
+            self.menu(uid, show_commands=True)
+        elif action == "commands":
+            self.open_commands(uid)
+        elif action == "commands_register":
+            if (self.s.user(uid) or {}).get("level"):
+                self.menu(uid)
+            elif (self.s.session(uid) or {}).get("kind") == "register":
+                self.level_prompt(uid)
+            else:
+                self.start_registration(uid)
         elif action in ("events", "mine", "waiting"):
             self.event_list(uid, action)
         elif action == "eventpage":
