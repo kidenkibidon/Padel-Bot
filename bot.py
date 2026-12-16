@@ -181,12 +181,19 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 [("Моя очередь", "waiting"), ("Мой профиль", "profile")],
                 [("Мой Рейтинг 🏆", "ranking:all:0"), ("Мои результаты", "history:0")],
                 [("Моё время 🎾", "avail"), ("Хочу сыграть", "interest")]]
-        if (self.s.user(uid) or {}).get("level"):
-            rows.append([("Никнейм", "nickname")])
         if uid in self.admins:
-            rows.append([("Как считается рейтинг", "rating_rules")])
             rows.append([("Админка", "admin")])
         return self.send(uid, "🎾 <b>PADEL ESCAPE</b>\nВыберите действие:", kb(rows))
+
+    def profile(self, uid):
+        u = self.s.user(uid)
+        if not u or not u["level"]:
+            return self.start_registration(uid)
+        return self.send(uid, player(u) + f"\n🎾 Сыграно турниров: {self.s.tournaments_played(uid)}"
+                         + "\n" + self.rating_profile_text(uid)
+                         + "\nБуквенный уровень обновляется автоматически по текущему рейтингу после учтённых турниров.",
+                         kb([[("Никнейм", "nickname"), ("Мои результаты", "history:0")],
+                             [("Меню", "menu")]]))
 
     def private_panel(self, uid, text, rows, mid=None):
         if mid:
@@ -1496,7 +1503,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.s.set_nickname(uid, text)
             self.s.session(uid, clear=True)
             self.send(uid, "Никнейм сохранён.")
-            self.menu(uid)
+            self.profile(uid)
             return
         self.admin(uid)
         if kind == "users_search":
@@ -1778,16 +1785,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.s.set_nickname(uid, "")
                 self.send(uid, "Никнейм убран. Снова показываю имя из Telegram.")
             self.s.session(uid, clear=True)
-            self.menu(uid)
+            self.profile(uid)
         elif action == "profile":
-            u = self.s.user(uid)
-            if not u["level"]:
-                self.start_registration(uid)
-            else:
-                self.send(uid, player(u) + f"\n🎾 Сыграно турниров: {self.s.tournaments_played(uid)}"
-                          + "\n" + self.rating_profile_text(uid)
-                          + "\nБуквенный уровень обновляется автоматически по текущему рейтингу после учтённых турниров.",
-                          kb([[("Мои результаты", "history:0"), ("Меню", "menu")]]))
+            self.profile(uid)
         elif action == "skip_name":
             s = self.s.session(uid)
             if not s or s["kind"] != "register" or s["step"] != "name":

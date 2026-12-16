@@ -67,6 +67,23 @@ class DomainTests(unittest.TestCase):
                            {"text": "Думаю", "callback_data": f"queue:{self.eid}"}],
                           [{"text": "Списки игроков", "callback_data": f"list:{self.eid}:0"}]])
 
+    def test_nickname_in_profile_and_rating_rules_not_in_home(self):
+        def actions():
+            return {b["callback_data"] for row in
+                    self.api.calls[-1][1]["reply_markup"]["inline_keyboard"] for b in row}
+        self.app.menu(999)
+        self.assertIn("admin", actions())
+        self.assertNotIn("rating_rules", actions())
+        self.app.ranking(999)
+        self.assertIn("rating_rules", actions())
+        self.app.menu(1)
+        self.assertNotIn("nickname", actions())
+        self.repeat_click("profile", uid=1)
+        self.assertIn("nickname", actions())
+        self.repeat_click("nickname", uid=1)
+        self.repeat_click("nickname_cancel", uid=1)
+        self.assertIn("nickname", actions())
+
     def test_optional_nickname_changes_only_public_label(self):
         self.s.join(self.eid, 1, "go")
         before = self.s.rating_profile(1)
@@ -1745,7 +1762,7 @@ class DomainTests(unittest.TestCase):
         self.assertIn("Мой Рейтинг 🏆", [b["text"] for b in buttons()])
         self.assertNotIn("rating_rules", [b["callback_data"] for b in buttons()])
         self.app.menu(999)
-        self.assertIn("rating_rules", [b["callback_data"] for b in buttons()])
+        self.assertNotIn("rating_rules", [b["callback_data"] for b in buttons()])
         self.app.ranking(-123)
         self.assertNotIn("rating_rules", [b["callback_data"] for b in buttons()])
         self.app.ranking(1)
