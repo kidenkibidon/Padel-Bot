@@ -1,3 +1,4 @@
+from i18n import using_language, tr, trf
 """Durable vacancy notifications and Dubai quiet-hour scheduling."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -107,17 +108,17 @@ class NotificationRules:
                     c.execute("DELETE FROM vacancy_notices WHERE id=? AND message_id IS NULL", (n['id'],))
                     c.execute('UPDATE vacancy_chains SET next_due=? WHERE event_id=?', (self.clock(), n['event_id']))
                     continue
-                if active:
-                    when = datetime.fromtimestamp(e['start'], TZ).strftime('%d.%m.%Y %H:%M')
-                    text = (f"Освободилось мест: {free}. Турнир «{e['court']}» — {when} (Дубай).\n"
-                            'Нажмите «Иду», чтобы записаться. Место получит тот, кто подтвердит первым.')
-                    keyboard = {'inline_keyboard': [[{'text': 'Иду', 'callback_data': f"go:{e['id']}"},
-                                                    {'text': 'Не иду', 'callback_data': f"no:{e['id']}"},
-                                                    {'text': 'Не уверен', 'callback_data': f"queue:{e['id']}"}]]}
-                else:
-                    text = (f"Турнир «{e['court']}»: " + ('Вы записаны.' if en and en[0] == 'confirmed'
-                            else 'Вы больше не в очереди.' if en and en[0] != 'ready' else 'Мест больше нет или запись закрыта.'))
-                    keyboard = {'inline_keyboard': []}
+                with using_language(self.chat_language(n['user_id'], c)):
+                    if active:
+                        when = datetime.fromtimestamp(e['start'], TZ).strftime('%d.%m.%Y %H:%M')
+                        text = (trf('Освободилось мест: {0}. Турнир «{1}» — {2} (Дубай).\nНажмите «Иду», чтобы записаться. Место получит тот, кто подтвердит первым.', format((free), ''), format((e['court']), ''), format((when), '')))
+                        keyboard = {'inline_keyboard': [[{'text': tr('Иду'), 'callback_data': f"go:{e['id']}"},
+                                                        {'text': tr('Не иду'), 'callback_data': f"no:{e['id']}"},
+                                                        {'text': tr('Думаю'), 'callback_data': f"queue:{e['id']}"}]]}
+                    else:
+                        text = (trf('Турнир «{0}»: ', format((e['court']), '')) + (tr('Вы записаны.') if en and en[0] == 'confirmed'
+                                else tr('Вы больше не в очереди.') if en and en[0] != 'ready' else tr('Мест больше нет или запись закрыта.')))
+                        keyboard = {'inline_keyboard': []}
                 import json
                 signature = json.dumps([text, keyboard], ensure_ascii=False, sort_keys=True)
                 if n['rendered'] != signature:

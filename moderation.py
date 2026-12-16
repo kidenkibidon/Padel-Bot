@@ -1,3 +1,4 @@
+from i18n import using_language, tr, trf
 """Opt-in, local moderation for the one explicitly bound group."""
 import hashlib
 import html
@@ -54,37 +55,34 @@ class ModerationUI:
 
     def _spam_owner(self, uid):
         if uid != self.owner:
-            raise RuleError("Антиспамом управляет только владелец бота.")
+            raise RuleError(tr('Антиспамом управляет только владелец бота.'))
 
     def _spam_panel(self, uid, chat, note=""):
-        labels = {"off":"Выключен", "review":"Только уведомления", "auto":"Удалять явный спам"}
+        labels = {"off":tr('Выключен'), "review":tr('Только уведомления'), "auto":tr('Удалять явный спам')}
         buttons = [[{"text":label, "callback_data":f"spam_mode:{chat}:{mode}"}]
                    for mode,label in labels.items()]
-        buttons.append([{"text":"Админка", "callback_data":"admin"}])
-        self.send(uid, "<b>Антиспам</b> · только привязанная группа\n"
-                  f"Сейчас: {labels[self._spam_mode(chat)]}.\n"
-                  "Уведомления приходят только сюда. Бан и мут не применяются. "
-                  "Для удаления бот должен быть администратором с правом удалять сообщения."
+        buttons.append([{"text":tr('Админка'), "callback_data":"admin"}])
+        self.send(uid, trf('<b>Антиспам</b> · только привязанная группа\nСейчас: {0}.\nУведомления приходят только сюда. Бан и мут не применяются. Для удаления бот должен быть администратором с правом удалять сообщения.', format((labels[self._spam_mode(chat)]), ''))
                   + ("\n\n" + note if note else ""), {"inline_keyboard":buttons})
 
     def spam_callback(self, uid, parts):
         self._spam_owner(uid)
         chat = self._spam_group()
         if not chat:
-            raise RuleError("Сначала привяжите тестовую группу через /bind.")
+            raise RuleError(tr('Сначала привяжите тестовую группу через /bind.'))
         if parts[0] == "spam":
             return self._spam_panel(uid, chat)
         if len(parts) != 3 or parts[1] != str(chat):
-            raise RuleError("Кнопка относится к другой группе или устарела.")
+            raise RuleError(tr('Кнопка относится к другой группе или устарела.'))
         if parts[0] == "spam_mode":
             mode = parts[2]
             if mode not in ("off","review","auto"):
-                raise RuleError("Неизвестный режим антиспама.")
+                raise RuleError(tr('Неизвестный режим антиспама.'))
             if mode == "auto":
                 info = self.api.call("getChatMember", chat_id=chat, user_id=self.bot_id)
                 if not info or not (info.get("status") == "creator" or
                                     info.get("status") == "administrator" and info.get("can_delete_messages")):
-                    raise RuleError("Не могу включить удаление: дайте боту право удалять сообщения в группе.")
+                    raise RuleError(tr('Не могу включить удаление: дайте боту право удалять сообщения в группе.'))
             self.s.setting(f"antispam:{chat}",mode)
             if mode == "off":
                 self.s.setting(f"antispam_cases:{chat}", [])
@@ -92,17 +90,17 @@ class ModerationUI:
         cases = self._spam_cases(chat)
         case = next((c for c in cases if c["token"] == parts[2] and c["pending"]), None)
         if not case or self._spam_mode(chat) == "off":
-            raise RuleError("Это уведомление уже обработано, устарело или антиспам выключен.")
+            raise RuleError(tr('Это уведомление уже обработано, устарело или антиспам выключен.'))
         if parts[0] == "spam_del":
             if not self._spam_can_target(chat, case["uid"]):
-                raise RuleError("Не удалено: не удалось подтвердить, что это сообщение обычного участника.")
+                raise RuleError(tr('Не удалено: не удалось подтвердить, что это сообщение обычного участника.'))
             if not self.api.call("deleteMessage", chat_id=chat, message_id=case["mid"]):
-                raise RuleError("Telegram не подтвердил удаление сообщения.")
+                raise RuleError(tr('Telegram не подтвердил удаление сообщения.'))
         elif parts[0] != "spam_keep":
-            raise RuleError("Неизвестное действие.")
+            raise RuleError(tr('Неизвестное действие.'))
         case["pending"] = False
         self.s.setting(f"antispam_cases:{chat}",cases)
-        self.send(uid,"Сообщение удалено." if parts[0] == "spam_del" else "Сообщение оставлено.")
+        self.send(uid,tr('Сообщение удалено.') if parts[0] == "spam_del" else tr('Сообщение оставлено.'))
 
     def _spam_cases(self, chat):
         return [c for c in self.s.get_setting(f"antispam_cases:{chat}", [])
@@ -154,10 +152,11 @@ class ModerationUI:
         cases.append(dict(mid=mid,uid=uid,token=token,hash=digest,when=self.s.clock(),pending=not deleted))
         self.s.setting(f"antispam_cases:{chat}",cases)
         snippet = re.sub(r"https?://\S+|(?:t\.me|telegram\.me)/\S+|@[\w_]+|\+?\d[\d ()-]{7,}\d",
-                         "[скрыто]", content[:240], flags=re.I)
-        keyboard = None if deleted else {"inline_keyboard":[[
-            {"text":"Удалить", "callback_data":f"spam_del:{chat}:{token}"},
-            {"text":"Оставить", "callback_data":f"spam_keep:{chat}:{token}"}]]}
-        self.send(self.owner, ("<b>Антиспам: сообщение удалено</b>" if deleted else "<b>Антиспам: нужна проверка</b>")
-                  + (" · после правки" if edited else "") + "\n\n" + html.escape(snippet), keyboard)
+                         tr('[скрыто]'), content[:240], flags=re.I)
+        with using_language(self.s.chat_language(self.owner)):
+            keyboard = None if deleted else {"inline_keyboard":[[
+                {"text":tr('Удалить'), "callback_data":f"spam_del:{chat}:{token}"},
+                {"text":tr('Оставить'), "callback_data":f"spam_keep:{chat}:{token}"}]]}
+            self.send(self.owner, (tr('<b>Антиспам: сообщение удалено</b>') if deleted else tr('<b>Антиспам: нужна проверка</b>'))
+                      + (tr(' · после правки') if edited else "") + "\n\n" + html.escape(snippet), keyboard)
         return deleted

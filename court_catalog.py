@@ -1,4 +1,5 @@
 """Private court templates and compact tournament banners."""
+from i18n import tr, trf
 from html import escape
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -55,21 +56,20 @@ class CourtCatalogUI:
             nav.append(("→", f"courts:{page+1}"))
         if nav:
             rows.append(nav)
-        rows.extend([[("Добавить корт", "court_add")], [("Назад", "admin")],
-                     [("Создать турнир", "new")]])
-        hint = ("Выберите заготовку или создайте турнир с нуля." if courts
-                else "Здесь будут заготовки регулярных кортов: название, фото и локация.")
-        self.send(uid, f"<b>Корты</b>\n{hint}", keyboard(rows))
+        rows.extend([[(tr('Добавить корт'), "court_add")], [(tr('Назад'), "admin")],
+                     [(tr('Создать турнир'), "new")]])
+        hint = (tr('Выберите заготовку или создайте турнир с нуля.') if courts
+                else tr('Здесь будут заготовки регулярных кортов: название, фото и локация.'))
+        self.send(uid, trf('<b>Корты</b>\n{0}', format((hint), '')), keyboard(rows))
 
     def court_card(self, uid, court):
         self.api.call("sendPhoto", chat_id=uid, photo=court["photo"])
-        self.send(uid, f"<b>{html(court['name'])}</b>\n"
-                       f'<a href="{html(court["location"])}">🗺 Открыть карту</a>'
-                       + (f'\nСсылка на оплату: <a href="{html(court["payment_url"])}">открыть ссылку</a>'
+        self.send(uid, trf('<b>{0}</b>\n<a href="{1}">🗺 Открыть карту</a>', format((html(court['name'])), ''), format((html(court["location"])), ''))
+                       + (trf('\nСсылка на оплату: <a href="{0}">открыть ссылку</a>', format((html(court["payment_url"])), ''))
                           if court.get("payment_url") else ""),
-                  keyboard([[("Использовать корт", f"court_use:{court['id']}")],
-                            [("Редактировать корт", f"court_edit:{court['id']}")],
-                            [("Назад", "courts")]]))
+                  keyboard([[(tr('Использовать корт'), f"court_use:{court['id']}")],
+                            [(tr('Редактировать корт'), f"court_edit:{court['id']}")],
+                            [(tr('Назад'), "courts")]]))
 
     def court_form(self, uid, s):
         s["token"] = secrets.token_hex(4)
@@ -80,32 +80,30 @@ class CourtCatalogUI:
         rows = []
         if index < len(FIELDS):
             key = FIELDS[index]
-            text = f"<b>Заготовка корта · {index+1}/{len(FIELDS)}</b>\n" + PROMPTS[index]
+            text = trf('<b>Заготовка корта · {0}/{1}</b>\n', format((index+1), ''), format((len(FIELDS)), '')) + tr(PROMPTS[index])
             if data.get(key):
-                rows.append([("Оставить как есть", prefix+"keep")])
+                rows.append([(tr('Оставить как есть'), prefix+"keep")])
             if key == "payment_url":
-                rows.append([("Удалить ссылку" if data.get(key) else "Без ссылки", prefix+"clear_pay")])
+                rows.append([(tr('Удалить ссылку') if data.get(key) else tr('Без ссылки'), prefix+"clear_pay")])
         else:
-            text = (f"<b>Проверьте заготовку</b>\n📍 {html(data['court'])}\n"
-                    f'<a href="{html(data["location"])}">🗺 Открыть карту</a>\n'
-                    "Фото будет использоваться как шапка турнира.")
-            text += "\nСсылка на оплату: " + (f'<a href="{html(data["payment_url"])}">открыть ссылку</a>'
-                                              if data.get("payment_url") else "не задана")
-            rows.append([("Сохранить корт", prefix+"save")])
+            text = (trf('<b>Проверьте заготовку</b>\n📍 {0}\n<a href="{1}">🗺 Открыть карту</a>\nФото будет использоваться как шапка турнира.', format((html(data['court'])), ''), format((html(data["location"])), '')))
+            text += tr('\nСсылка на оплату: ') + (trf('<a href="{0}">открыть ссылку</a>', format((html(data["payment_url"])), ''))
+                                              if data.get("payment_url") else tr('не задана'))
+            rows.append([(tr('Сохранить корт'), prefix+"save")])
         if index:
-            rows.append([("Назад", prefix+"back")])
-        rows.append([("Отмена", prefix+"cancel")])
+            rows.append([(tr('Назад'), prefix+"back")])
+        rows.append([(tr('Отмена'), prefix+"cancel")])
         self.s.session(uid, s)
         self.send(uid, text, keyboard(rows))
 
     def court_message(self, uid, s, message):
         index = s["index"]
         if index >= len(FIELDS):
-            raise RuleError("Проверьте заготовку и нажмите «Сохранить корт» или «Назад».")
+            raise RuleError(tr('Проверьте заготовку и нажмите «Сохранить корт» или «Назад».'))
         key = FIELDS[index]
         if key == "photo":
             if not message.get("photo"):
-                raise RuleError("Пришлите фотографию как изображение, не как файл.")
+                raise RuleError(tr('Пришлите фотографию как изображение, не как файл.'))
             value = self.court_banner_photo(uid, message["photo"][-1]["file_id"])
         else:
             value = self.parse_field(key, message, s["data"])
@@ -117,7 +115,7 @@ class CourtCatalogUI:
                 except ValueError:
                     valid = False
                 if not valid:
-                    raise RuleError("Нужна корректная https-ссылка на карту или Telegram-локация.")
+                    raise RuleError(tr('Нужна корректная https-ссылка на карту или Telegram-локация.'))
         s["data"][key] = value
         s["index"] += 1
         self.court_form(uid, s)
@@ -133,7 +131,7 @@ class CourtCatalogUI:
         if action == "court_form":
             s = self.s.session(uid)
             if not s or s.get("kind") != "court_template" or s.get("token") != p[1]:
-                raise RuleError("Эта форма устарела. Откройте «Корты» заново.")
+                raise RuleError(tr('Эта форма устарела. Откройте «Корты» заново.'))
             choice = p[2]
             if choice == "cancel":
                 self.s.session(uid, clear=True)
@@ -152,7 +150,7 @@ class CourtCatalogUI:
                 s["data"].pop("payment_url", None)
                 s["index"] += 1
             else:
-                raise RuleError("Кнопка не относится к этому шагу.")
+                raise RuleError(tr('Кнопка не относится к этому шагу.'))
             self.court_form(uid, s)
             return
         court = None if action == "court_add" else self.s.court(int(p[1]))

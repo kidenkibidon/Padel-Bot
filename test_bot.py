@@ -460,7 +460,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(e["photo_msg"], e["roster_msg"])
         photo = next(p for m,p in self.api.calls if m == "sendPhoto")
         self.assertIn("PADEL ESCAPE", photo["caption"])
-        self.assertEqual(photo["reply_markup"], self.app.event_keyboard(self.eid))
+        self.assertEqual(photo["reply_markup"], self.app.event_keyboard(self.eid, group_card=True))
         self.s.join(self.eid, 1, "go")
         self.app.refresh()
         self.assertEqual(sum(m == "sendPhoto" for m,p in self.api.calls), 1)
@@ -510,7 +510,7 @@ class DomainTests(unittest.TestCase):
         self.app.refresh()
         edits = [p for m,p in self.api.calls if m == "editMessageMedia" and p.get("chat_id")==-123]
         self.assertNotIn("предоплаты", edits[-1]["media"]["caption"])
-        self.assertFalse(any("url" in row[0] for row in edits[-1]["reply_markup"]["inline_keyboard"]))
+        self.assertFalse(any(b.get("url") == url for row in edits[-1]["reply_markup"]["inline_keyboard"] for b in row))
 
     def test_payment_link_is_not_copied_or_shown_on_cancelled_event(self):
         self.s.save_event(999, dict(self.data, payment_url="https://checkout.example/specific"), self.eid)

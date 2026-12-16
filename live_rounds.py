@@ -1,4 +1,5 @@
 """Draft rounds and event-scoped guests. A draft never modifies the rating ledger."""
+from i18n import tr, trf
 import json
 import math
 from scoring import point_places
@@ -48,20 +49,20 @@ class LiveRounds:
         name = " ".join(name.split()) if isinstance(name,str) else ""
         if (not 1 <= len(name) <= 60 or type(rating) not in (int,float)
                 or not math.isfinite(rating) or not 0 <= rating <= 7):
-            raise RuleError("Введите имя (до 60 символов) и рейтинг от 0 до 7.")
+            raise RuleError(tr('Введите имя (до 60 символов) и рейтинг от 0 до 7.'))
         with self.db() as c:
             event = self._event(c, eid)
             if event["status"] not in ("draft", "published", "closed"):
-                raise RuleError("Гостя можно добавить в черновик, открытый или закрытый турнир.")
+                raise RuleError(tr('Гостя можно добавить в черновик, открытый или закрытый турнир.'))
             old = c.execute("SELECT id,rating,signed_up FROM live_round_guests WHERE event_id=? AND name_key=?",
                             (eid, name.casefold())).fetchone()
             if old and old["rating"] != rating:
-                raise RuleError("Гость с таким именем уже есть с другим рейтингом.")
+                raise RuleError(tr('Гость с таким именем уже есть с другим рейтингом.'))
             if old and old["signed_up"]:
                 return
             count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
             if count + self._guest_count(c, eid) >= event["capacity"]:
-                raise RuleError("Нет свободных мест. Проверьте лимит турнира.")
+                raise RuleError(tr('Нет свободных мест. Проверьте лимит турнира.'))
             c.execute("""INSERT INTO live_round_guests(event_id,name,name_key,rating,signed_up) VALUES(?,?,?,?,1)
                       ON CONFLICT(event_id,name_key) DO UPDATE SET signed_up=1""", (eid,name,name.casefold(),rating))
             self._live_bump(c, eid, self._live_data(c, eid))
@@ -73,13 +74,13 @@ class LiveRounds:
         with self.db() as c:
             e = self._event(c, eid)
             if e["status"] not in ("draft", "published", "closed"):
-                raise RuleError("Турнир уже завершён или отменён.")
+                raise RuleError(tr('Турнир уже завершён или отменён.'))
             data = self._live_data(c, eid)
             if f"g:{gid}" in data["games"]:
-                raise RuleError("У гостя уже есть сыгранный раунд. Сначала исправьте состав раунда.")
+                raise RuleError(tr('У гостя уже есть сыгранный раунд. Сначала исправьте состав раунда.'))
             result = c.execute("DELETE FROM live_round_guests WHERE id=? AND event_id=? AND signed_up=1", (gid,eid))
             if not result.rowcount:
-                raise RuleError("Гость уже удалён.")
+                raise RuleError(tr('Гость уже удалён.'))
             self._live_bump(c, eid, data)
             c.execute("UPDATE events SET dirty=1 WHERE id=?", (eid,))
             self.audit(c, actor, "remove_signup_guest", eid)
@@ -89,9 +90,9 @@ class LiveRounds:
         from core import RuleError
         event = self._event(c, eid)
         if not format_kind(event):
-            raise RuleError("Этот формат не поддерживает запись раундов.")
+            raise RuleError(tr('Этот формат не поддерживает запись раундов.'))
         if event["status"] not in ("published", "closed", "completed"):
-            raise RuleError("Для этого турнира нельзя вести раунды.")
+            raise RuleError(tr('Для этого турнира нельзя вести раунды.'))
         return event
 
     def _live_data(self, c, eid):
@@ -123,9 +124,9 @@ class LiveRounds:
         self._live_event(c,eid)
         data = self._live_data(c,eid)
         if expected_revision != data["revision"]:
-            raise RuleError("Раунды уже обновил другой администратор. Откройте их заново.")
+            raise RuleError(tr('Раунды уже обновил другой администратор. Откройте их заново.'))
         if not data["finalized"] and c.execute("SELECT 1 FROM event_results WHERE event_id=? LIMIT 1", (eid,)).fetchone():
-            raise RuleError("Итоги уже сохранены другим способом. Раунды не изменены.")
+            raise RuleError(tr('Итоги уже сохранены другим способом. Раунды не изменены.'))
         return data
 
     def _live_bump(self,c,eid,data):
@@ -138,13 +139,13 @@ class LiveRounds:
         from core import RuleError
         name = " ".join(name.split()) if isinstance(name,str) else ""
         if not 1 <= len(name) <= 60 or type(rating) not in (float,int) or not 0 <= rating <= 7 or not math.isfinite(rating):
-            raise RuleError("Введите имя (до 60 символов) и рейтинг от 0 до 7.")
+            raise RuleError(tr('Введите имя (до 60 символов) и рейтинг от 0 до 7.'))
         with self.db() as c:
             data = self._live_edit(c,eid,expected_revision)
             old = c.execute("SELECT id,rating FROM live_round_guests WHERE event_id=? AND name_key=?",(eid,name.casefold())).fetchone()
             if old:
                 if old[1] != rating:
-                    raise RuleError("Гость уже добавлен с другим рейтингом. Выберите его из списка.")
+                    raise RuleError(tr('Гость уже добавлен с другим рейтингом. Выберите его из списка.'))
                 return f"g:{old[0]}"
             cur = c.execute("INSERT INTO live_round_guests(event_id,name,name_key,rating) VALUES(?,?,?,?)",
                             (eid,name,name.casefold(),rating))
@@ -160,7 +161,7 @@ class LiveRounds:
             e = self._event(c, eid)
             fmt = (e.get("format") or "").strip().casefold()
             if fmt not in ("mexicano", "мексикано") or e["status"] not in ("published", "closed"):
-                raise RuleError("Автораспределение доступно для активного Mexicano.")
+                raise RuleError(tr('Автораспределение доступно для активного Mexicano.'))
             registered = self._live_confirmed(c, eid)
             guests = {f"g:{r[0]}":r[1] for r in c.execute(
                 "SELECT id,rating FROM live_round_guests WHERE event_id=? AND signed_up=1", (eid,))}
@@ -170,10 +171,8 @@ class LiveRounds:
         wanted = 4*courts if courts else len(ratings)
         if not 4 <= wanted <= 24 or wanted % 4 or len(ratings) != wanted:
             if courts:
-                raise RuleError(f"Для {courts} кортов нужно {wanted} игроков в составе, сейчас {len(ratings)}. "
-                                "Измените число кортов или распределите вручную.")
-            raise RuleError(f"Сейчас {len(ratings)} игроков. Для авто нужно от 4 до 24, по 4 на корт. "
-                            "Исправьте состав или распределите вручную.")
+                raise RuleError(trf('Для {0} кортов нужно {1} игроков в составе, сейчас {2}. Измените число кортов или распределите вручную.', format((courts), ''), format((wanted), ''), format((len(ratings)), '')))
+            raise RuleError(trf('Сейчас {0} игроков. Для авто нужно от 4 до 24, по 4 на корт. Исправьте состав или распределите вручную.', format((len(ratings)), '')))
         wins, last = {}, {}
         for rd in state["rounds"]:
             for match in rd["matches"]:
@@ -198,7 +197,7 @@ class LiveRounds:
             e = self._event(c, eid)
             kind = format_kind(e)
             if kind not in ("americano", "fixed", *KING_FORMATS) or e["status"] not in ("published", "closed"):
-                raise RuleError("Автораспределение доступно только для активного турнира.")
+                raise RuleError(tr('Автораспределение доступно только для активного турнира.'))
             registered = self._live_confirmed(c, eid)
             guests = {f"g:{r[0]}":r[1] for r in c.execute(
                 "SELECT id,rating FROM live_round_guests WHERE event_id=? AND signed_up=1", (eid,))}
@@ -206,7 +205,7 @@ class LiveRounds:
         ratings.update(guests)
         count = len(ratings)
         if not 4 <= count <= 24 or count % 4 or courts and count != 4*courts:
-            raise RuleError("Для автораспределения нужно ровно по четыре записанных игрока на корт (4–24).")
+            raise RuleError(tr('Для автораспределения нужно ровно по четыре записанных игрока на корт (4–24).'))
         if kind == "americano":
             return americano(ratings, state["rounds"], ratings)
         if kind == "king":
@@ -214,16 +213,16 @@ class LiveRounds:
                 last = state["rounds"][-1]["matches"]
                 previous = {ref for m in last for side in ("a","b") for ref in m[side]}
                 if set(ratings) != previous:
-                    raise RuleError("Состав изменился после последнего раунда. Проверьте записи или распределите игроков вручную.")
+                    raise RuleError(tr('Состав изменился после последнего раунда. Проверьте записи или распределите игроков вручную.'))
             return king_rotating(state["rounds"], ratings)
         if not state["rounds"]:
-            raise RuleError("Сначала назначьте пары вручную, введите счёт и сохраните первый раунд.")
+            raise RuleError(tr('Сначала назначьте пары вручную, введите счёт и сохраните первый раунд.'))
         first = state["rounds"][0]["matches"]
         if set(ratings) != {ref for m in first for side in ("a","b") for ref in m[side]}:
-            raise RuleError("Состав отличается от первого раунда. Проверьте записи или внесите сыгранный раунд вручную.")
+            raise RuleError(tr('Состав отличается от первого раунда. Проверьте записи или внесите сыгранный раунд вручную.'))
         matches = fixed_pairs(state["rounds"]) if kind == "fixed" else king_next(state["rounds"][-1]["matches"])
         if not matches:
-            raise RuleError("Нет нового раунда без повторных встреч. Завершите турнир или проверьте прошлые раунды.")
+            raise RuleError(tr('Нет нового раунда без повторных встреч. Завершите турнир или проверьте прошлые раунды.'))
         return matches
 
     def _live_confirmed(self,c,eid):
@@ -233,21 +232,21 @@ class LiveRounds:
     def _live_validate_matches(matches, allowed):
         from core import RuleError
         if not isinstance(matches,list) or not 1 <= len(matches) <= 6:
-            raise RuleError("В раунде нужен хотя бы один матч; максимум шесть кортов.")
+            raise RuleError(tr('В раунде нужен хотя бы один матч; максимум шесть кортов.'))
         seen = set()
         normalized = []
         for match in matches:
             if not isinstance(match,dict):
-                raise RuleError("Укажите состав и счёт каждого матча.")
+                raise RuleError(tr('Укажите состав и счёт каждого матча.'))
             a,b,x,y = (match.get(key) for key in ("a","b","score_a","score_b"))
             if not isinstance(a,list) or not isinstance(b,list) or len(a)!=2 or len(b)!=2:
-                raise RuleError("На каждой стороне нужны два игрока.")
+                raise RuleError(tr('На каждой стороне нужны два игрока.'))
             for ref in a+b:
                 if not isinstance(ref,str) or ref not in allowed or ref in seen:
-                    raise RuleError("Игрок должен быть в составе и может сыграть только на одном корте за раунд.")
+                    raise RuleError(tr('Игрок должен быть в составе и может сыграть только на одном корте за раунд.'))
                 seen.add(ref)
             if type(x) is not int or type(y) is not int or not 0 <= min(x,y) <= max(x,y) <= 999 or x+y == 0:
-                raise RuleError("Введите действительный счёт матча.")
+                raise RuleError(tr('Введите действительный счёт матча.'))
             normalized.append(dict(a=a,b=b,score_a=x,score_b=y))
         return normalized
 
@@ -262,9 +261,9 @@ class LiveRounds:
                 used = {ref for m in matches for ref in m["a"]+m["b"]}
                 if set(auto_roster) != expected or used != expected:
                     from core import RuleError
-                    raise RuleError("Состав изменился. Откройте следующий раунд и распределите заново.")
+                    raise RuleError(tr('Состав изменился. Откройте следующий раунд и распределите заново.'))
             if type(round_no) is not int or not 1 <= round_no <= min(60,len(data["rounds"])+1):
-                raise RuleError("Сохраняйте раунды по порядку; максимум 60.")
+                raise RuleError(tr('Сохраняйте раунды по порядку; максимум 60.'))
             allowed = {f"p:{uid}" for uid in self._live_confirmed(c,eid)} | {f"g:{row['id']}" for row in data["guests"]}
             if round_no <= len(data["rounds"]):
                 for saved in data["rounds"][round_no-1]["matches"]:
@@ -273,16 +272,16 @@ class LiveRounds:
             kind = format_kind(self._event(c, eid))
             if kind == "match" and (round_no != 1 or len(normalized) != 1 or
                     sorted((normalized[0]["score_a"], normalized[0]["score_b"])) not in ([0,2], [1,2])):
-                raise RuleError("Для одиночного матча нужен один корт и итог по сетам: 2:0, 2:1, 0:2 или 1:2.")
+                raise RuleError(tr('Для одиночного матча нужен один корт и итог по сетам: 2:0, 2:1, 0:2 или 1:2.'))
             if kind in KING_FORMATS and any(m["score_a"] == m["score_b"] for m in normalized):
-                raise RuleError("На каждом корте должен быть победитель. При равном счёте сыграйте решающее очко.")
+                raise RuleError(tr('На каждом корте должен быть победитель. При равном счёте сыграйте решающее очко.'))
             if kind in ("fixed", "king_fixed"):
                 other_rounds = [rd for rd in data["rounds"] if rd["round_no"] != round_no]
                 for rd in other_rounds:
                     if teams_of(normalized) != teams_of(rd["matches"]):
-                        raise RuleError("Пары этого турнира закреплены. В следующих раундах меняются только соперники.")
+                        raise RuleError(tr('Пары этого турнира закреплены. В следующих раундах меняются только соперники.'))
                     if kind == "fixed" and {encounter(m) for m in normalized} & {encounter(m) for m in rd["matches"]}:
-                        raise RuleError("Эти пары уже встречались. Для кругового турнира выберите другого соперника.")
+                        raise RuleError(tr('Эти пары уже встречались. Для кругового турнира выберите другого соперника.'))
             c.execute("""INSERT INTO live_tournament_rounds VALUES(?,?,?)
               ON CONFLICT(event_id,round_no) DO UPDATE SET matches=excluded.matches""",(eid,round_no,json.dumps(normalized)))
             self.audit(c,actor,"live_round_saved",[eid,round_no])
@@ -294,7 +293,7 @@ class LiveRounds:
             data = self._live_edit(c,eid,expected_revision)
             minimum = minimum_rounds(self._event(c, eid))
             if len(data["rounds"]) < minimum:
-                raise RuleError(f"Для завершения нужно сыгранных раундов: минимум {minimum}.")
+                raise RuleError(trf('Для завершения нужно сыгранных раундов: минимум {0}.', format((minimum), '')))
             if data["finalized_revision"] == data["revision"]:
                 return data
             current = self._live_confirmed(c,eid)
@@ -309,7 +308,7 @@ class LiveRounds:
                                  m["score_a"],m["score_b"]])
             places = {int(ref[2:]):place for ref,place in data["places"].items() if ref.startswith("p:")}
             if not places:
-                raise RuleError("Нужен хотя бы один зарегистрированный участник, который действительно играл.")
+                raise RuleError(tr('Нужен хотя бы один зарегистрированный участник, который действительно играл.'))
             previous = {r[0]:r[1] for r in c.execute("SELECT user_id,place FROM event_results WHERE event_id=?", (eid,))}
             c.execute("UPDATE live_round_state SET finalized_revision=? WHERE event_id=?", (data["revision"],eid))
             used_guests = {r:guests[r] for r in data["points"] if r in guests}

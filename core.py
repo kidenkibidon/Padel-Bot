@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 from contextlib import contextmanager, nullcontext
 from format_rounds import format_kind
+from i18n import tr, trf, dual, format_label, queued_text
 from scoring import changes_v1, changes_v2, changes_v3, changes_v4, validate_scores
 
 AED = "AED"
@@ -72,7 +73,7 @@ def validate_payment_url(value):
                 or "%" in parts.hostname or parts.port not in (None, 443)):
             raise ValueError
     except ValueError:
-        raise RuleError("Нужна полная HTTPS-ссылка на страницу оплаты, без пробелов и логина в адресе.") from None
+        raise RuleError(tr('Нужна полная HTTPS-ссылка на страницу оплаты, без пробелов и логина в адресе.')) from None
     return value
 
 
@@ -230,17 +231,17 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     def set_nickname(self, uid, text):
         if type(text) is not str:
-            raise RuleError("Пришлите никнейм текстом.")
+            raise RuleError(tr('Пришлите никнейм текстом.'))
         normalized = unicodedata.normalize("NFC", text)
         if any(unicodedata.category(ch).startswith("C") and not ch.isspace() for ch in normalized):
-            raise RuleError("Уберите невидимые символы из никнейма.")
+            raise RuleError(tr('Уберите невидимые символы из никнейма.'))
         name = " ".join(normalized.split())
         if len(name) > 30 or (text and not name) or name.startswith("/"):
-            raise RuleError("Введите от 1 до 30 символов или выберите «Убрать никнейм».")
+            raise RuleError(tr('Введите от 1 до 30 символов или выберите «Убрать никнейм».'))
         with self.db() as c:
             result = c.execute("UPDATE users SET nickname=? WHERE id=? AND level IS NOT NULL", (name, uid))
             if not result.rowcount:
-                raise RuleError("Сначала зарегистрируйтесь через /start.")
+                raise RuleError(tr('Сначала зарегистрируйтесь через /start.'))
             c.execute("""UPDATE events SET dirty=1 WHERE status IN ('published','closed')
                          AND id IN (SELECT event_id FROM entries WHERE user_id=?)""", (uid,))
 
@@ -262,18 +263,18 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     def register(self, uid, name, level):
         if level not in LEVEL_START_RATINGS:
-            raise RuleError("Уровень устарел. Откройте /start и выберите актуальный уровень.")
+            raise RuleError(tr('Уровень устарел. Откройте /start и выберите актуальный уровень.'))
         with self.db() as c:
             c.execute("UPDATE users SET full_name=?,level=?,rating_seed=? WHERE id=? AND level IS NULL",
                       (name, level, LEVEL_START_RATINGS[level], uid))
 
     def set_level(self, actor, uid, level):
         if level not in LEVEL_START_RATINGS:
-            raise RuleError("Выберите актуальный уровень из списка.")
+            raise RuleError(tr('Выберите актуальный уровень из списка.'))
         with self.db() as c:
             user = c.execute("SELECT rating_seed FROM users WHERE id=?", (uid,)).fetchone()
             if not user:
-                raise RuleError("Игрок не найден.")
+                raise RuleError(tr('Игрок не найден.'))
             has_results = c.execute("SELECT 1 FROM event_results WHERE user_id=? LIMIT 1", (uid,)).fetchone()
             if not has_results or user[0] is None:
                 c.execute("UPDATE users SET rating_seed=? WHERE id=?", (LEVEL_START_RATINGS[level], uid))
@@ -290,7 +291,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         with self.db() as c:
             u = c.execute("SELECT level FROM users WHERE id=?", (uid,)).fetchone()
             if not u or not u[0] or self._effective_level(c, uid, u[0]) != level:
-                raise RuleError("Уровень игрока изменился. Откройте карточку заново.")
+                raise RuleError(tr('Уровень игрока изменился. Откройте карточку заново.'))
             if verified:
                 c.execute("INSERT OR REPLACE INTO player_level_checks VALUES(?,?,?)", (uid, level, actor))
             else:
@@ -325,11 +326,11 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     def change_player_level(self, actor, uid, level, token):
         if level not in LEVEL_START_RATINGS:
-            raise RuleError("Выберите актуальный уровень.")
+            raise RuleError(tr('Выберите актуальный уровень.'))
         with self.db() as c:
             u = c.execute("SELECT level FROM users WHERE id=?", (uid,)).fetchone()
             if not u or not u[0]:
-                raise RuleError("Игрок не зарегистрирован.")
+                raise RuleError(tr('Игрок не зарегистрирован.'))
             before = self._effective_level(c, uid, u[0])
             if before == level:
                 return before, False
@@ -361,13 +362,13 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             record = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
             pending = json.loads(record[0]) if record else None
             if not pending or pending[0] != token or pending[3] != actor:
-                raise RuleError("Решение уже принято или уровень снова изменился.")
+                raise RuleError(tr('Решение уже принято или уровень снова изменился.'))
             u = c.execute("SELECT level,private_started FROM users WHERE id=?", (uid,)).fetchone()
             if notify and (not u or not u["private_started"] or self._effective_level(c,uid,u["level"]) != pending[2]):
-                raise RuleError("Не могу отправить: игрок не начал личный чат с ботом или уровень уже изменился.")
+                raise RuleError(tr('Не могу отправить: игрок не начал личный чат с ботом или уровень уже изменился.'))
             if notify:
                 self.enqueue(c, f"level_notice:{uid}:{token}", uid,
-                             f"Администратор изменил ваш уровень: {pending[1]} → {pending[2]}.",
+                             dual(lambda: trf('Администратор изменил ваш уровень: {0} → {1}.', format((pending[1]), ''), format((pending[2]), ''))),
                              "level_notice", expires=self.clock()+86400,
                              keyboard={"inline_keyboard":[[{"text":"Мой профиль","callback_data":"profile"}]]})
             c.execute("DELETE FROM settings WHERE key=?", (key,))
@@ -380,7 +381,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
     def _event(self, c, eid):
         r = c.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
         if not r:
-            raise RuleError("Турнир не найден.")
+            raise RuleError(tr('Турнир не найден.'))
         data = json.loads(r["data"])
         defaults = dict(photo=None, court="", format="", start=0, close_at=0,
                         duration=0, capacity=0, location="", price=0, currency="", included="", levels=[])
@@ -399,35 +400,35 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             return sorted([self._event(c, i) for i in ids], key=lambda e: e.get("start") or 0)
 
     def validate(self, data):
-        labels = {"court": "Название корта", "format": "Формат", "start": "Дата и время",
-                  "duration": "Продолжительность", "capacity": "Количество игроков"}
+        labels = {"court": tr('Название корта'), "format": tr('Формат'), "start": tr('Дата и время'),
+                  "duration": tr('Продолжительность'), "capacity": tr('Количество игроков')}
         missing = [label for key, label in labels.items() if not data.get(key)]
         if missing:
-            raise RuleError("Перед публикацией заполните: " + ", ".join(missing))
+            raise RuleError(tr('Перед публикацией заполните: ') + ", ".join(missing))
         for k in ("court", "format", "included"):
             if data.get(k) and (not isinstance(data[k], str) or len(data[k]) > (250 if k == "included" else 120)):
-                raise RuleError("Некорректное поле: " + k)
+                raise RuleError(tr('Некорректное поле: ') + k)
         if is_training(data):
             if type(data["capacity"]) is not int or not 1 <= data["capacity"] <= 24:
-                raise RuleError("Вместимость тренировки: от 1 до 24.")
+                raise RuleError(tr('Вместимость тренировки: от 1 до 24.'))
             coach = data.get("coach") or ""
             if not isinstance(coach,str) or len(coach)>80:
-                raise RuleError("Имя тренера: до 80 символов.")
+                raise RuleError(tr('Имя тренера: до 80 символов.'))
         elif data["capacity"] not in (4, 8, 12, 16, 20, 24):
-            raise RuleError("Вместимость: 4, 8, 12, 16, 20 или 24.")
+            raise RuleError(tr('Вместимость: 4, 8, 12, 16, 20 или 24.'))
         if not 15 <= data["duration"] <= 1440:
-            raise RuleError("Продолжительность: от 15 до 1440 минут.")
+            raise RuleError(tr('Продолжительность: от 15 до 1440 минут.'))
         price = data.get("price")
         if price is not None and not 0 <= price <= 100000000:
-            raise RuleError("Некорректная стоимость.")
+            raise RuleError(tr('Некорректная стоимость.'))
         currency = data.get("currency") or ""
         if price is not None and (len(currency) != 3 or not currency.isascii() or not currency.isalpha()):
-            raise RuleError("Укажите валюту стоимости, например AED.")
+            raise RuleError(tr('Укажите валюту стоимости, например AED.'))
         location = data.get("location")
         if location and (not location.startswith("https://") or len(location) > 250):
-            raise RuleError("Нужна https-ссылка на карту или Telegram-локация.")
+            raise RuleError(tr('Нужна https-ссылка на карту или Telegram-локация.'))
         if (data.get("close_at") or data["start"]) > data["start"]:
-            raise RuleError("Запись должна закрываться не позже начала.")
+            raise RuleError(tr('Запись должна закрываться не позже начала.'))
 
     def courts(self):
         with self.db() as c:
@@ -437,20 +438,20 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         with self.db() as c:
             row = c.execute("SELECT * FROM court_templates WHERE id=?", (cid,)).fetchone()
             if not row:
-                raise RuleError("Корт не найден. Откройте список заново.")
+                raise RuleError(tr('Корт не найден. Откройте список заново.'))
             return dict(row)
 
     def save_court(self, actor, data, cid=None, revision=None):
         name = " ".join((data.get("court") or "").split())
         photo, location = data.get("photo"), data.get("location")
         if not 1 <= len(name) <= 120 or not photo or not location or not location.startswith("https://"):
-            raise RuleError("Для заготовки нужны название, фото и локация.")
+            raise RuleError(tr('Для заготовки нужны название, фото и локация.'))
         payment_url = validate_payment_url(data.get("payment_url"))
         values = (name, name.casefold(), photo, location, payment_url)
         with self.db() as c:
             duplicate = c.execute("SELECT id FROM court_templates WHERE name_key=?", (values[1],)).fetchone()
             if duplicate and duplicate["id"] != cid:
-                raise RuleError("Корт с таким названием уже есть. Откройте его из списка и отредактируйте.")
+                raise RuleError(tr('Корт с таким названием уже есть. Откройте его из списка и отредактируйте.'))
             if cid is None:
                 cid = c.execute("INSERT INTO court_templates(name,name_key,photo,location,payment_url) VALUES(?,?,?,?,?)",
                                 values).lastrowid
@@ -458,7 +459,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 result = c.execute("""UPDATE court_templates SET name=?,name_key=?,photo=?,location=?,payment_url=?,revision=revision+1
                                       WHERE id=? AND revision=?""", (*values, cid, revision))
                 if result.rowcount != 1:
-                    raise RuleError("Заготовку уже изменили. Откройте её заново.")
+                    raise RuleError(tr('Заготовку уже изменили. Откройте её заново.'))
             self.audit(c, actor, "save_court", cid)
             return cid
 
@@ -470,27 +471,27 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             else:
                 old = self._event(c, eid)
                 if old["status"] in ("cancelled", "completed", "trash"):
-                    raise RuleError("Завершённый или отменённый турнир не редактируется. Создайте копию.")
+                    raise RuleError(tr('Завершённый или отменённый турнир не редактируется. Создайте копию.'))
                 occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status IN ('confirmed','offered')", (eid,)).fetchone()[0]
                 if old["status"] != "draft":
                     if is_training(old) != is_training(data):
-                        raise RuleError("Нельзя менять рейтинговый режим после публикации. Создайте новое событие.")
+                        raise RuleError(tr('Нельзя менять рейтинговый режим после публикации. Создайте новое событие.'))
                     if format_kind(old) != format_kind(data) and c.execute(
                             "SELECT 1 FROM live_tournament_rounds WHERE event_id=? LIMIT 1", (eid,)).fetchone():
-                        raise RuleError("Нельзя менять формат после записи первого раунда.")
+                        raise RuleError(tr('Нельзя менять формат после записи первого раунда.'))
                     self.validate(data)
                 if (data.get("capacity") or 0) < occupied + self._guest_count(c, eid):
-                    raise RuleError("Новый лимит меньше числа занятых и зарезервированных мест.")
+                    raise RuleError(tr('Новый лимит меньше числа занятых и зарезервированных мест.'))
                 if old["currency"] != (data.get("currency") or "") and c.execute(
                     "SELECT 1 FROM entries WHERE event_id=? AND paid=1 LIMIT 1", (eid,)
                 ).fetchone():
-                    raise RuleError("Нельзя менять валюту при сохранённых оплатах. Создайте новый турнир.")
+                    raise RuleError(tr('Нельзя менять валюту при сохранённых оплатах. Создайте новый турнир.'))
                 c.execute("UPDATE events SET data=?,revision=revision+1,dirty=1 WHERE id=?", (json.dumps(data), eid))
                 c.execute("UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind='reminder' AND state='pending'", (eid,))
                 if old["status"] != "draft":
                     for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status IN ('confirmed','ready','unsure','offered')", (eid,)).fetchall():
                         self.enqueue(c, f"change:{eid}:{old['revision']+1}:{r[0]}", r[0],
-                                     self.change_text(eid, old, self._event(c, eid)),
+                                     dual(lambda: self.change_text(eid, old, self._event(c, eid))),
                                      "change", eid)
                 # An increased capacity may create offers for the existing ready queue.
                 self._fill(c, eid)
@@ -499,25 +500,25 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     @staticmethod
     def change_text(eid, old, new):
-        labels = {"start": "Дата и время", "court": "Корт", "location": "Локация",
-                  "duration": "Длительность", "capacity": "Мест", "price": "Стоимость",
-                  "currency": "Валюта", "included": "Включено", "levels": "Уровни",
-                  "format": "Формат", "close_at": "Закрытие записи"}
-        lines = [f"Изменения турнира «{new['court']}»"]
+        labels = {"start": tr('Дата и время'), "court": tr('Корт'), "location": tr('Локация'),
+                  "duration": tr('Длительность'), "capacity": tr('Мест'), "price": tr('Стоимость'),
+                  "currency": tr('Валюта'), "included": tr('Включено'), "levels": tr('Уровни'),
+                  "format": tr('Формат'), "close_at": tr('Закрытие записи')}
+        lines = [trf('Изменения турнира «{0}»', format((new['court']), ''))]
         def display(key, value):
             if key in ("start", "close_at") and value:
                 return datetime.fromtimestamp(value, ZoneInfo("Asia/Dubai")).strftime("%d.%m.%Y %H:%M")
             if key == "price":
                 return f"{(value or 0)/100:.2f}"
             if isinstance(value, list):
-                return ", ".join(value) or "Все уровни"
-            return str(value) if value not in (None, "") else "Не указано"
+                return ", ".join(value) or tr('Все уровни')
+            return str(value) if value not in (None, "") else tr('Не указано')
         for key, label in labels.items():
             if old.get(key) != new.get(key):
-                lines.append(f"{label}: {display(key, old.get(key))} → {display(key, new.get(key))}")
+                lines.append(f"{tr(label)}: {display(key, old.get(key))} → {display(key, new.get(key))}")
         if (old.get("payment_url") or "") != (new.get("payment_url") or ""):
-            lines.append("Ссылка на оплату изменилась. Используйте только кнопку в актуальной карточке.")
-        lines.append("Актуальная карточка — в разделе «Турниры».")
+            lines.append(tr('Ссылка на оплату изменилась. Используйте только кнопку в актуальной карточке.'))
+        lines.append(tr('Актуальная карточка — в разделе «Турниры».'))
         return "\n".join(lines)
 
     def trash_draft(self, actor, eid, restore=False, delete=False):
@@ -525,9 +526,9 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             e = self._event(c, eid)
             expected = "trash" if restore or delete else "draft"
             if e["status"] != expected:
-                raise RuleError("Действие доступно только для черновика в соответствующем разделе.")
+                raise RuleError(tr('Действие доступно только для черновика в соответствующем разделе.'))
             if c.execute("SELECT 1 FROM entries WHERE event_id=?", (eid,)).fetchone():
-                raise RuleError("Нельзя удалить турнир с записями игроков.")
+                raise RuleError(tr('Нельзя удалить турнир с записями игроков.'))
             if delete:
                 c.execute("DELETE FROM outbox WHERE event_id=?", (eid,))
                 c.execute("DELETE FROM events WHERE id=?", (eid,))
@@ -539,12 +540,12 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         with self.db() as c:
             e = self._event(c, eid)
             if e["status"] != "draft":
-                raise RuleError("Турнир уже опубликован.")
+                raise RuleError(tr('Турнир уже опубликован.'))
             data = json.loads(e["data"])
             data["currency"] = AED
             self.validate(data)
             if e["start"] <= self.clock() or e["close_at"] <= self.clock():
-                raise RuleError("Укажите будущие даты турнира и закрытия записи.")
+                raise RuleError(tr('Укажите будущие даты турнира и закрытия записи.'))
             c.execute("UPDATE events SET status='published',dirty=1,data=? WHERE id=?", (json.dumps(data), eid))
             self.audit(c, actor, "publish", eid)
 
@@ -558,43 +559,43 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         with (self.db() if _db is None else nullcontext(_db)) as c:
             e = self._event(c, eid)
             if is_training(e):
-                raise RuleError("У тренировки нет рейтинговых результатов.")
+                raise RuleError(tr('У тренировки нет рейтинговых результатов.'))
             if e["status"] not in ("published", "closed", "completed"):
-                raise RuleError("Результаты доступны только для проведённого турнира.")
+                raise RuleError(tr('Результаты доступны только для проведённого турнира.'))
             if _live is None and c.execute("SELECT 1 FROM live_tournament_rounds WHERE event_id=? LIMIT 1", (eid,)).fetchone():
-                raise RuleError("Для турнира уже записаны раунды. Сохраните итоги в разделе раундов.")
+                raise RuleError(tr('Для турнира уже записаны раунды. Сохраните итоги в разделе раундов.'))
             current = {r[0] for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status='confirmed'", (eid,))}
             if current != set(participants):
-                raise RuleError("Состав изменился. Откройте ввод результатов заново.")
+                raise RuleError(tr('Состав изменился. Откройте ввод результатов заново.'))
             saved = {r[0]:r[1] for r in c.execute("SELECT user_id,place FROM event_results WHERE event_id=?", (eid,))}
             if saved != previous:
-                raise RuleError("Другой администратор уже изменил результаты. Откройте их заново.")
+                raise RuleError(tr('Другой администратор уже изменил результаты. Откройте их заново.'))
             if _live is None and (set(places) != current or any(type(v) is not int or not 1 <= v <= len(current) for v in places.values())):
-                raise RuleError("Укажите место каждого игрока: от 1 до числа участников.")
+                raise RuleError(tr('Укажите место каждого игрока: от 1 до числа участников.'))
             score_key = f"event_scoring:{eid}"
             saved_meta = c.execute("SELECT value FROM settings WHERE key=?", (score_key,)).fetchone()
             old_scoring = json.loads(saved_meta[0]) if saved_meta else None
             if previous_scoring is not ... and previous_scoring != old_scoring:
-                raise RuleError("Другой администратор уже изменил счёт. Откройте результаты заново.")
+                raise RuleError(tr('Другой администратор уже изменил счёт. Откройте результаты заново.'))
             new_scoring = old_scoring
             if _live is not None:
                 new_scoring = {"version": old_scoring["version"] if old_scoring else 4, **_live}
             elif old_scoring and "guests" in old_scoring:
-                raise RuleError("Этот турнир ведётся раундами. Правьте итоги через раунды.")
+                raise RuleError(tr('Этот турнир ведётся раундами. Правьте итоги через раунды.'))
             elif scoring is not None:
                 if saved and not saved_meta:
-                    raise RuleError("Сохранённые результаты пересчитываются по прежней формуле.")
+                    raise RuleError(tr('Сохранённые результаты пересчитываются по прежней формуле.'))
                 try:
                     computed = validate_scores(scoring["mode"], scoring["rows"], current)
                 except ValueError as exc:
                     raise RuleError(str(exc)) from None
                 if computed is not None and computed != places:
-                    raise RuleError("Итоговые места не совпадают с очками.")
+                    raise RuleError(tr('Итоговые места не совпадают с очками.'))
                 version = old_scoring["version"] if old_scoring else 4
                 new_scoring = {"version": version, "mode": scoring["mode"], "rows": scoring["rows"]}
             elif old_scoring:
                 if old_scoring["mode"] == "points" and places != saved:
-                    raise RuleError("Для изменения мест заново введите итоговые очки.")
+                    raise RuleError(tr('Для изменения мест заново введите итоговые очки.'))
             elif not saved and places:
                 new_scoring = {"version": 4, "mode": "places", "rows": []}
             if new_scoring != old_scoring:
@@ -668,7 +669,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                     scorer = {2:changes_v2,3:changes_v3,4:changes_v4}[config["version"]]
                     changes = scorer({**before, **config.get("guests", {})}, counts, places, config["mode"], config["rows"])
                 else:
-                    raise RuleError("Неизвестная версия рейтинга.")
+                    raise RuleError(tr('Неизвестная версия рейтинга.'))
             else:
                 changes = self.rating_changes(before, places)
             played_count = len(places) + len({x for row in config["rows"] for x in row[:4] if isinstance(x, str)}) if meta and "guests" in config else len(places)
@@ -716,6 +717,24 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             for row in rows:
                 row["level"] = level_for_rating(row["rating"])
             return [row for row in rows if level is None or row["level"] == level]
+
+    def chat_language(self, uid, connection=None):
+        key = f"language:{uid}"
+        if connection is None:
+            return self.get_setting(key, "ru")
+        row = connection.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else "ru"
+
+    def refresh_language_buttons_once(self):
+        """Queue edits for well-formed existing cards only, never re-publish cards."""
+        with self.db() as c:
+            if not c.execute("INSERT OR IGNORE INTO settings VALUES('language_buttons_v1','true')").rowcount:
+                return
+            c.execute("""UPDATE events SET dirty=1
+              WHERE status IN ('published','closed') AND roster_msg IS NOT NULL
+              AND json_extract(data,'$.start') + COALESCE(json_extract(data,'$.duration'),0) * 60 > ?
+              AND ((COALESCE(json_extract(data,'$.photo'),'')='' AND photo_msg IS NULL)
+                OR (COALESCE(json_extract(data,'$.photo'),'')<>'' AND photo_msg=roster_msg))""", (self.clock(),))
 
     def admin_player_roster(self):
         """All registered profiles in one snapshot; retain positions from the public all-level board."""
@@ -772,7 +791,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         rows = []
         for row in c.execute(sql, args):
             data = json.loads(row["data"])
-            rows.append({**dict(row), "start":data.get("start"), "format":data.get("format") or "Турнир",
+            rows.append({**dict(row), "start":data.get("start"), "format":data.get("format") or tr('Турнир'),
                          "court":data.get("court") or "", "level":level_for_rating(row["after_rating"])})
         return rows
 
@@ -789,14 +808,12 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         with self.db() as c:
             rows = self._history_rows(c, uid, eid=eid, limit=1)
         if not rows:
-            raise RuleError("Результат не найден.")
+            raise RuleError(tr('Результат не найден.'))
         row = rows[0]
         date = datetime.fromtimestamp(row["start"], ZoneInfo("Asia/Dubai")).strftime("%d.%m.%Y") if row["start"] else ""
         delta = format_rating_delta(row["delta"])
-        title = "Итоги турнира обновлены 🎾" if updated else "Турнир завершён 🎾"
-        return (f"{title}\n{date} · {row['format']}\n{row['court']}\n"
-                f"Ваше место: {row['place']} из {row['participants']}\n"
-                f"Рейтинг за турнир: {row['before_rating']:.3f} → {row['after_rating']:.3f} ({delta}) · {row['level']}")
+        title = tr('Итоги турнира обновлены 🎾') if updated else tr('Турнир завершён 🎾')
+        return (trf('{0}\n{1} · {2}\n{3}\nВаше место: {4} из {5}\nРейтинг за турнир: {6} → {7} ({8}) · {9}', format((title), ''), format((date), ''), format((format_label(row['format'])), ''), format((row['court']), ''), format((row['place']), ''), format((row['participants']), ''), format((row['before_rating']), f'.3f'), format((row['after_rating']), f'.3f'), format((delta), ''), format((row['level']), '')))
 
     def request_results(self, c, eid):
         if is_training(self._event(c,eid)):
@@ -804,27 +821,27 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
         admins = c.execute("SELECT value FROM settings WHERE key='result_admins'").fetchone()
         for uid in json.loads(admins[0]) if admins else []:
             self.enqueue(c, f"results_request:{eid}:{uid}", uid,
-                         f"Турнир №{eid} завершён. Введите итоговые места участников в админке этого турнира.",
+                         dual(lambda: trf('Турнир №{0} завершён. Введите итоговые места участников в админке этого турнира.', format((eid), ''))),
                          "results_request", eid, keyboard={"inline_keyboard": [[
                              {"text": "Ввести результаты", "callback_data": f"complete:{eid}"},
                              {"text": "Открыть турнир", "callback_data": f"ae:{eid}"}]]})
 
     def change_status(self, actor, eid, status):
         if status not in ("closed", "cancelled", "completed"):
-            raise RuleError("Неизвестный статус.")
+            raise RuleError(tr('Неизвестный статус.'))
         with self.db() as c:
             e = self._event(c, eid)
             if e["status"] in ("cancelled", "completed"):
-                raise RuleError("Турнир уже завершён или отменён.")
+                raise RuleError(tr('Турнир уже завершён или отменён.'))
             if e["status"] == "draft":
-                raise RuleError("Сначала опубликуйте турнир.")
+                raise RuleError(tr('Сначала опубликуйте турнир.'))
             c.execute("UPDATE events SET status=?,dirty=1 WHERE id=?", (status, eid))
             kinds = "'offer'" if status == "closed" else "'offer','reminder'"
             c.execute(f"UPDATE outbox SET state='cancelled' WHERE event_id=? AND kind IN ({kinds}) AND state='pending'", (eid,))
             c.execute("UPDATE entries SET status='ready',offer_until=NULL WHERE event_id=? AND status='offered'", (eid,))
             if status == "cancelled":
                 for r in c.execute("SELECT user_id FROM entries WHERE event_id=? AND status!='declined'", (eid,)).fetchall():
-                    self.enqueue(c, f"cancel:{eid}:{r[0]}", r[0], f"Турнир «{e['court']}» отменён.", "cancel", eid)
+                    self.enqueue(c, f"cancel:{eid}:{r[0]}", r[0], dual(lambda: trf('Турнир «{0}» отменён.', format((e['court']), ''))), "cancel", eid)
             self.audit(c, actor, "status", [eid, status])
 
     def entries(self, eid):
@@ -850,7 +867,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     def save_player_availability(self, uid, days, periods):
         if (days, periods) != (0, 0) and not (1 <= days <= 127 and 1 <= periods <= 7):
-            raise RuleError("Выберите хотя бы один день и один период.")
+            raise RuleError(tr('Выберите хотя бы один день и один период.'))
         with self.db() as c:
             if days:
                 c.execute("INSERT OR REPLACE INTO player_availability VALUES(?,?,?)", (uid, days, periods))
@@ -881,7 +898,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             for admin in admins:
                 if c.execute("SELECT 1 FROM users WHERE id=? AND private_started=1", (admin,)).fetchone():
                     self.enqueue(c, f"play-interest:{day}:{admin}", admin,
-                                 f"Есть запрос сыграть {day[8:10]}.{day[5:7]}. Актуальный список в админке.",
+                                 dual(lambda: trf('Есть запрос сыграть {0}.{1}. Актуальный список в админке.', format((day[8:10]), ''), format((day[5:7]), ''))),
                                  "play_interest", keyboard=keyboard, expires=expires)
 
     def play_interest_roster(self, day, page, limit=10):
@@ -902,24 +919,24 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
 
     def join(self, eid, uid, choice, force=False, actor=None, protect_confirmed=False):
         if choice not in ("go", "queue", "no"):
-            raise RuleError("Неизвестный вариант.")
+            raise RuleError(tr('Неизвестный вариант.'))
         now = self.clock()
         with self.db() as c:
             e = self._event(c, eid)
             u = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
             if not u or not u["level"] or not u["private_started"]:
-                raise RuleError("Сначала пройдите регистрацию в личном чате.")
+                raise RuleError(tr('Сначала пройдите регистрацию в личном чате.'))
             if e["status"] in ("draft", "trash", "cancelled", "completed"):
-                raise RuleError("Запись на этот турнир недоступна.")
+                raise RuleError(tr('Запись на этот турнир недоступна.'))
             if choice != "no":
                 if (e["status"] != "published" or now >= min(e["start"], e["close_at"])) and not force:
-                    raise RuleError("Запись закрыта.")
+                    raise RuleError(tr('Запись закрыта.'))
                 if e.get("levels") and self._effective_level(c, uid, u["level"]) not in e["levels"] and not force:
-                    raise RuleError("Ваш уровень не подходит для этого турнира. Обратитесь к администратору.")
+                    raise RuleError(tr('Ваш уровень не подходит для этого турнира. Обратитесь к администратору.'))
             self._fill(c, eid)
             old = c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid, uid)).fetchone()
             if protect_confirmed and old and old["status"] == "confirmed" and choice in ("no", "queue"):
-                raise RuleError("У вас подтверждённое место. Нажмите кнопку ещё раз: бот предложит подтверждение в личном чате.")
+                raise RuleError(tr('У вас подтверждённое место. Нажмите кнопку ещё раз: бот предложит подтверждение в личном чате.'))
             occupied = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed' AND user_id!=?", (eid, uid)).fetchone()[0]
             occupied += self._guest_count(c, eid)
             if choice == "no":
@@ -944,13 +961,13 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             return status
 
     def answer_offer(self, eid, uid, version, accept):
-        raise RuleError("Резервирование отменено. Откройте турнир и нажмите «Иду»; место доступно первому подтвердившему.")
+        raise RuleError(tr('Резервирование отменено. Откройте турнир и нажмите «Иду»; место доступно первому подтвердившему.'))
 
     def paid(self, actor, eid, uid, value):
         with self.db() as c:
             e = self._event(c, eid)
             if not c.execute("SELECT 1 FROM entries WHERE event_id=? AND user_id=?", (eid, uid)).fetchone():
-                raise RuleError("Нет записи игрока.")
+                raise RuleError(tr('Нет записи игрока.'))
             c.execute("UPDATE entries SET paid=?,paid_amount=? WHERE event_id=? AND user_id=?",
                       (int(value), e["price"] if value else 0, eid, uid))
             self.audit(c, actor, "payment", [eid, uid, value])
@@ -963,7 +980,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
     def _payment_event(self, c, eid):
         event = self._event(c, eid)
         if event["status"] not in ("published", "closed", "completed"):
-            raise RuleError("Срок оплаты доступен только для опубликованного или проведённого турнира.")
+            raise RuleError(tr('Срок оплаты доступен только для опубликованного или проведённого турнира.'))
         return event
 
     def payment_timer_action(self, actor, eid, version, action, hours=None):
@@ -972,18 +989,18 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
             e = self._payment_event(c, eid)
             row = c.execute("SELECT * FROM payment_timers WHERE event_id=?", (eid,)).fetchone()
             if version != (row["version"] if row else 0):
-                raise RuleError("Кнопка устарела. Откройте карточку турнира заново.")
+                raise RuleError(tr('Кнопка устарела. Откройте карточку турнира заново.'))
             if action == "start":
                 if row and row["state"] in ("armed", "expired"):
-                    raise RuleError("Таймер уже запущен. После истечения его можно продлить из уведомления.")
+                    raise RuleError(tr('Таймер уже запущен. После истечения его можно продлить из уведомления.'))
             elif action in ("extend", "remind", "skip"):
                 if not row or row["state"] != "expired" or row["admin_id"] != actor:
-                    raise RuleError("Решение уже принято или кнопка предназначена другому администратору.")
+                    raise RuleError(tr('Решение уже принято или кнопка предназначена другому администратору.'))
             else:
-                raise RuleError("Кнопка устарела.")
+                raise RuleError(tr('Кнопка устарела.'))
             if action in ("start", "extend"):
                 if hours not in (1, 2, 3, 4):
-                    raise RuleError("Выберите срок от 1 до 4 часов.")
+                    raise RuleError(tr('Выберите срок от 1 до 4 часов.'))
                 due = now + hours * 3600
                 c.execute("""INSERT INTO payment_timers(event_id,admin_id,version,due,state)
                           VALUES(?,?,?,?,'armed') ON CONFLICT(event_id) DO UPDATE SET
@@ -996,8 +1013,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 for player in c.execute("""SELECT user_id,joined_at FROM entries
                                         WHERE event_id=? AND status='confirmed' AND paid=0""", (eid,)).fetchall():
                     self.enqueue(c, f"payment-reminder:{eid}:{version}:{player['user_id']}:{player['joined_at']}",
-                                 player["user_id"], f"Напоминание об оплате участия в турнире «{e['court']}». "
-                                 "Если уже оплатили, повторно платить не нужно. По вопросам обратитесь к организатору.",
+                                 player["user_id"], dual(lambda: trf('Напоминание об оплате участия в турнире «{0}». Если уже оплатили, повторно платить не нужно. По вопросам обратитесь к организатору.', format((e['court']), ''))),
                                  "payment_reminder", eid)
             self.audit(c, actor, "payment_timer_" + action, [eid, version])
 
@@ -1013,7 +1029,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 [{"text": "Напомнить игрокам", "callback_data": f"{prefix}:remind"}],
                 [{"text": "Пропустить", "callback_data": f"{prefix}:skip"}]]}
             self.enqueue(c, f"payment-expiry:{eid}:{version}", row["admin_id"],
-                         f"Срок оплаты турнира №{eid} истёк. Игрокам ничего не отправлено. Что сделать?",
+                         dual(lambda: trf('Срок оплаты турнира №{0} истёк. Игрокам ничего не отправлено. Что сделать?', format((eid), ''))),
                          "payment_expiry", eid, version, keyboard=keyboard)
 
     def tick(self):
@@ -1039,7 +1055,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                         if due <= en["joined_at"]:
                             continue
                         self.enqueue(c, f"reminder:{eid}:{e['revision']}:{en['user_id']}:{hours}:{en['joined_at']}",
-                                     en["user_id"], f"Напоминание: турнир «{e['court']}» через {hours} ч. Проверьте карточку и локацию в разделе «Турниры».",
+                                     en["user_id"], dual(lambda: trf('Напоминание: турнир «{0}» через {1} ч. Проверьте карточку и локацию в разделе «Турниры».', format((e['court']), ''), format((hours), ''))),
                                      "reminder", eid, e["revision"], due=due, expires=min(due + 900, e["start"]))
 
             self._tick_payment_timers(c, now)
@@ -1072,7 +1088,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds):
                 return bool(c.execute("SELECT 1 FROM player_play_interest WHERE date=? LIMIT 1", (day,)).fetchone())
         if n["kind"] == "level_notice":
             profile = self.user(n["user_id"])
-            expected_level = n["text"].rsplit("→",1)[-1].strip().rstrip(".")
+            expected_level = queued_text(n["text"], "ru").rsplit("→",1)[-1].strip().rstrip(".")
             return bool(profile and profile["private_started"] and profile["level"] == expected_level)
         if n["kind"] == "personal_result":
             revision = self.get_setting(f"result_notice_revision:{n['event_id']}")

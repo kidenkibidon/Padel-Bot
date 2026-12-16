@@ -22,6 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scoring import validate_scores
+from i18n import tr, trf, using_language, language, russian, format_label, included_label, local_keyboard, queued_text
 from moderation import ModerationUI
 from format_rounds import KING_FIXED_LABEL
 from round_admin import LiveRoundUI
@@ -74,7 +75,7 @@ def kb(rows):
 
 def player(r):
     # Public lists use plain profile names, without mentions or profile links.
-    name = (r.get("nickname") or r.get("display") or "Игрок").replace("@", "＠")
+    name = (r.get("nickname") or r.get("display") or tr('Игрок')).replace("@", "＠")
     return esc(name) + " · " + esc(r.get("level") or "—")
 
 
@@ -105,29 +106,29 @@ class Telegram:
                 raise APIError(exc.code, "HTTP error") from None
         except (urllib.error.URLError, TimeoutError, OSError):
             # Do not expose URLs containing the bot token.
-            raise APIError(0, "Сетевая ошибка") from None
+            raise APIError(0, tr('Сетевая ошибка')) from None
         if not result.get("ok"):
-            raise APIError(result.get("error_code", 0), result.get("description", "Ошибка API"),
+            raise APIError(result.get("error_code", 0), result.get("description", tr('Ошибка API')),
                            result.get("parameters", {}).get("retry_after"))
         return result["result"]
 
     def download_photo(self, file_id):
         meta = self.call("getFile", file_id=file_id)
         if meta.get("file_size", 0) > MAX_PHOTO_BYTES or not meta.get("file_path"):
-            raise RuleError("Не удалось открыть фото. Пришлите изображение размером до 8 МБ.")
+            raise RuleError(tr('Не удалось открыть фото. Пришлите изображение размером до 8 МБ.'))
         try:
             with urllib.request.urlopen(self.file_base + quote(meta["file_path"], safe="/"), timeout=15) as response:
                 raw = response.read(MAX_PHOTO_BYTES + 1)
         except (urllib.error.URLError, TimeoutError, OSError):
-            raise RuleError("Не удалось скачать фото. Попробуйте отправить его ещё раз.") from None
+            raise RuleError(tr('Не удалось скачать фото. Попробуйте отправить его ещё раз.')) from None
         if len(raw) > MAX_PHOTO_BYTES:
-            raise RuleError("Фото слишком большое. Пришлите изображение до 8 МБ.")
+            raise RuleError(tr('Фото слишком большое. Пришлите изображение до 8 МБ.'))
         return raw
 
     def send_banner(self, uid, jpeg):
         boundary = secrets.token_hex(24)
         chunks = []
-        for key, value in (("chat_id", str(uid)), ("caption", "Предпросмотр шапки турнира · 1200 × 500")):
+        for key, value in (("chat_id", str(uid)), ("caption", tr('Предпросмотр шапки турнира · 1200 × 500'))):
             chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n"
                            f"\r\n{value}\r\n").encode())
         chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; "
@@ -151,12 +152,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
 
     def admin(self, uid):
         if uid not in self.admins:
-            raise RuleError("Доступ только для администрации.")
+            raise RuleError(tr('Доступ только для администрации.'))
 
     def group_id(self):
         g = self.s.get_setting("group_id", self.group)
         if not g:
-            raise RuleError("Сначала владелец должен выполнить /bind в тестовой группе.")
+            raise RuleError(tr('Сначала владелец должен выполнить /bind в тестовой группе.'))
         return int(g)
 
     def send(self, uid, text, keyboard=None):
@@ -168,32 +169,47 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         try:
             banner = crop_banner(original)
         except (OSError, ValueError, SyntaxError):
-            raise RuleError("Не удалось обработать фото. Пришлите другое изображение.") from None
+            raise RuleError(tr('Не удалось обработать фото. Пришлите другое изображение.')) from None
         result = self.api.send_banner(uid, banner)
         # Telegram may return several resolutions; retain the highest one to reuse in events.
         photos = result.get("photo") or []
         if not photos or not photos[-1].get("file_id"):
-            raise RuleError("Шапка не сохранилась. Пришлите фото ещё раз.")
+            raise RuleError(tr('Шапка не сохранилась. Пришлите фото ещё раз.'))
         return photos[-1]["file_id"]
 
     def menu(self, uid):
-        rows = [[("Ближайшие турниры", "events"), ("Мои регистрации", "mine")],
-                [("Моя очередь", "waiting"), ("Мой профиль", "profile")],
-                [("Мой Рейтинг 🏆", "ranking:all:0"), ("Мои результаты", "history:0")],
-                [("Моё время 🎾", "avail"), ("Хочу сыграть", "interest")]]
+        rows = [[(tr('Ближайшие турниры'), "events"), (tr('Мои регистрации'), "mine")],
+                [(tr('Моя очередь'), "waiting"), (tr('Мой профиль'), "profile")],
+                [(tr('Мой Рейтинг 🏆'), "ranking:all:0"), (tr('Мои результаты'), "history:0")],
+                [(tr('Моё время 🎾'), "avail"), (tr('Хочу сыграть'), "interest")]]
+        rows.append([("🇷🇺 Русский" if language() == "en" else "🇬🇧 English",
+                      "lang:ru" if language() == "en" else "lang:en")])
         if uid in self.admins:
-            rows.append([("Админка", "admin")])
-        return self.send(uid, "🎾 <b>PADEL ESCAPE</b>\nВыберите действие:", kb(rows))
+            rows.append([(tr('Админка'), "admin")])
+        return self.send(uid, tr('🎾 <b>PADEL ESCAPE</b>\nВыберите действие:'), kb(rows))
+
+    def select_language(self, uid, choice):
+        if choice not in ("ru", "en"):
+            raise RuleError(tr('Неизвестный язык.'))
+        self.s.setting(f"language:{uid}", choice)
+        with using_language(choice):
+            try:
+                self.api.call("setMyCommands", scope={"type":"chat","chat_id":uid}, commands=private_commands())
+            except APIError:
+                pass
+            if (self.s.user(uid) or {}).get("level"):
+                return self.menu(uid)
+            return self.level_prompt(uid) if (self.s.session(uid) or {}).get("kind") == "register" else self.start_registration(uid)
 
     def profile(self, uid):
         u = self.s.user(uid)
         if not u or not u["level"]:
             return self.start_registration(uid)
-        return self.send(uid, player(u) + f"\n🎾 Сыграно турниров: {self.s.tournaments_played(uid)}"
+        return self.send(uid, player(u) + trf('\n🎾 Сыграно турниров: {0}', format((self.s.tournaments_played(uid)), ''))
                          + "\n" + self.rating_profile_text(uid)
-                         + "\nБуквенный уровень обновляется автоматически по текущему рейтингу после учтённых турниров.",
-                         kb([[("Никнейм", "nickname"), ("Мои результаты", "history:0")],
-                             [("Меню", "menu")]]))
+                         + tr('\nБуквенный уровень обновляется автоматически по текущему рейтингу после учтённых турниров.'),
+                         kb([[(tr('Никнейм'), "nickname"), (tr('Мои результаты'), "history:0")],
+                             [(tr('Меню'), "menu")]]))
 
     def private_panel(self, uid, text, rows, mid=None):
         if mid:
@@ -205,26 +221,25 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if days is None:
             days, periods = self.s.player_availability(uid)
         if step == "days":
-            daily = [(("✓ " if days & (1 << i) else "") + name,
+            daily = [(("✓ " if days & (1 << i) else "") + tr(name),
                       f"avail:days:{days ^ (1 << i)}:{periods}") for i, name in enumerate(DAYS)]
             rows = [daily[i:i+2] for i in range(0, 7, 2)]
-            rows.append([("Все дни", f"avail:days:127:{periods}")])
+            rows.append([(tr('Все дни'), f"avail:days:127:{periods}")])
             if days:
-                rows.append([("Далее →", f"avail:times:{days}:{periods}")])
+                rows.append([(tr('Далее →'), f"avail:times:{days}:{periods}")])
             if self.s.player_availability(uid)[0]:
-                rows.append([("Очистить расписание", "avail:clear:0:0")])
-            text = "<b>Моё время 🎾</b>\nОтметьте все дни, когда обычно можете играть. Время укажете на следующем шаге."
+                rows.append([(tr('Очистить расписание'), "avail:clear:0:0")])
+            text = tr('<b>Моё время 🎾</b>\nОтметьте все дни, когда обычно можете играть. Время укажете на следующем шаге.')
         else:
-            rows = [[(("✓ " if periods & (1 << i) else "") + name,
+            rows = [[(("✓ " if periods & (1 << i) else "") + tr(name),
                       f"avail:times:{days}:{periods ^ (1 << i)}") for i, name in enumerate(AVAIL_PERIODS)]]
             if days and periods:
-                rows.append([("Сохранить", f"avail:save:{days}:{periods}")])
-            rows.append([("← Дни недели", f"avail:days:{days}:{periods}")])
-            selected = ", ".join(name for i, name in enumerate(DAYS) if days & (1 << i))
-            text = ("<b>Моё время 🎾</b>\n" + esc(selected) +
-                    "\n\nВыберите один или несколько периодов для этих дней. Время по Дубаю:\n"
-                    "Утро 06:00–12:00 · День 12:00–17:00 · Вечер 17:00–00:00.")
-        rows.append([("В меню", "menu")])
+                rows.append([(tr('Сохранить'), f"avail:save:{days}:{periods}")])
+            rows.append([(tr('← Дни недели'), f"avail:days:{days}:{periods}")])
+            selected = ", ".join(tr(name) for i, name in enumerate(DAYS) if days & (1 << i))
+            text = (tr('<b>Моё время 🎾</b>\n') + esc(selected) +
+                    tr('\n\nВыберите один или несколько периодов для этих дней. Время по Дубаю:\nУтро 06:00–12:00 · День 12:00–17:00 · Вечер 17:00–00:00.'))
+        rows.append([(tr('В меню'), "menu")])
         return self.private_panel(uid, text, rows, mid)
 
     def interest_days(self):
@@ -235,30 +250,28 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         dates = [day.isoformat() for day in self.interest_days()]
         selected = self.s.play_interest_dates(uid, dates)
         rows = []
-        for label, day in zip(("Сегодня", "Завтра"), dates):
+        for label, day in zip((tr('Сегодня'), tr('Завтра')), dates):
             active = day in selected
             rows.append([(f"{'✓ ' if active else ''}{label} · {day[8:10]}.{day[5:7]}",
                           f"interest:set:{day}:{0 if active else 1}")])
-        rows.append([("В меню", "menu")])
-        text = ("<b>Хочу сыграть 🎾</b>\nМожно отметить оба дня по Дубаю. "
-                "Нажмите повторно, чтобы убрать отметку.\n"
-                "Запрос увидят только админы. Это не запись на турнир.")
+        rows.append([(tr('В меню'), "menu")])
+        text = (tr('<b>Хочу сыграть 🎾</b>\nМожно отметить оба дня по Дубаю. Нажмите повторно, чтобы убрать отметку.\nЗапрос увидят только админы. Это не запись на турнир.'))
         return self.private_panel(uid, text, rows, mid)
 
     def availability_admin(self, uid, parts, mid=None):
         self.admin(uid)
         tab = parts[1] if len(parts) > 1 else "week"
         today, tomorrow = self.interest_days()
-        rows = [[("Неделя", "avadmin:week"), ("Сегодня", "avadmin:0:0"), ("Завтра", "avadmin:1:0")]]
+        rows = [[(tr('Неделя'), "avadmin:week"), (tr('Сегодня'), "avadmin:0:0"), (tr('Завтра'), "avadmin:1:0")]]
         if tab == "week":
             total, summary = self.s.availability_summary()
-            lines = ["<b>Доступность игроков 🎾</b>", f"Заполнили расписание: {total}",
-                     "По Дубаю: утро / день / вечер", ""]
-            lines += [f"{day}: <b>{a} / {b} / {c}</b>" for day, (a,b,c) in zip(DAYS, summary)]
+            lines = [tr('<b>Доступность игроков 🎾</b>'), trf('Заполнили расписание: {0}', format((total), '')),
+                     tr('По Дубаю: утро / день / вечер'), ""]
+            lines += [f"{tr(day)}: <b>{a} / {b} / {c}</b>" for day, (a,b,c) in zip(DAYS, summary)]
         elif tab in ("0", "1"):
             day = (today,tomorrow)[int(tab)]
             count, page, pages, roster = self.s.play_interest_roster(day.isoformat(), int(parts[2]))
-            lines = [f"<b>Хотят сыграть · {day:%d.%m}</b>", f"Игроков: {count}"]
+            lines = [trf('<b>Хотят сыграть · {0}</b>', format((day), f'%d.%m')), trf('Игроков: {0}', format((count), ''))]
             for player in roster:
                 name = esc(player["name"][:60])
                 username = esc((player["username"] or "")[:40])
@@ -271,8 +284,8 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             if nav:
                 rows.append(nav)
         else:
-            raise RuleError("Откройте статистику заново.")
-        rows.append([("В админку", "admin")])
+            raise RuleError(tr('Откройте статистику заново.'))
+        rows.append([(tr('В админку'), "admin")])
         return self.private_panel(uid, "\n".join(lines), rows, mid)
 
     def availability_callback(self, uid, parts, mid):
@@ -284,12 +297,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 _, op, day, value = parts
                 dates = {d.isoformat(): d for d in self.interest_days()}
                 if op != "set" or value not in ("0","1"):
-                    raise RuleError("Откройте запрос заново.")
+                    raise RuleError(tr('Откройте запрос заново.'))
                 if day not in dates:
                     return self.interest_panel(uid, mid)
                 expires = datetime.combine(dates[day] + timedelta(days=1), datetime.min.time(), TZ)
                 if not self.s.user(uid).get("private_started"):
-                    raise RuleError("Нажмите /start в личке бота.")
+                    raise RuleError(tr('Нажмите /start в личке бота.'))
                 self.s.set_play_interest(uid, day, value == "1", min(dates), self.admins, expires.timestamp(),
                                          kb([[("Кто хочет сыграть", "avadmin:week")]]))
             return self.interest_panel(uid, mid)
@@ -298,14 +311,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         _, step, d, p = parts
         days, periods = int(d), int(p)
         if not (0 <= days <= 127 and 0 <= periods <= 7):
-            raise RuleError("Откройте расписание заново.")
+            raise RuleError(tr('Откройте расписание заново.'))
         if step in ("days", "times"):
             return self.availability_panel(uid, step, days, periods, mid)
         if step not in ("save", "clear") or step == "save" and not (days and periods):
-            raise RuleError("Выберите дни и периоды.")
+            raise RuleError(tr('Выберите дни и периоды.'))
         self.s.save_player_availability(uid, days if step == "save" else 0, periods if step == "save" else 0)
-        result = "Расписание сохранено." if step == "save" else "Расписание очищено."
-        return self.private_panel(uid, result, [[("Моё время 🎾", "avail"), ("В меню", "menu")]], mid)
+        result = tr('Расписание сохранено.') if step == "save" else tr('Расписание очищено.')
+        return self.private_panel(uid, result, [[(tr('Моё время 🎾'), "avail"), (tr('В меню'), "menu")]], mid)
 
     def public_roster(self, eid):
         return self.s.entries(eid) + [
@@ -324,51 +337,51 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         waiting = sum(r["status"] == "ready" for r in entries)
         unsure = sum(r["status"] == "unsure" for r in entries)
         no = sum(r["status"] == "declined" for r in entries)
-        lines = [f"<b>PADEL ESCAPE{(' · ' + esc(e['format'])) if e.get('format') else ''}</b>"]
+        lines = [f"<b>PADEL ESCAPE{(' · ' + esc(format_label(e['format']))) if e.get('format') else ''}</b>"]
         details, venue, participation, signups = [], [], [], []
         checked = self.s.verified_level_ids()
         if organizer:
-            lines.append(f"Код турнира: <code>T-{e['id']:05d}</code>")
+            lines.append(trf('Код турнира: <code>T-{0}</code>', format((e['id']), f'05d')))
         if e.get("start"):
             start = datetime.fromtimestamp(e["start"], TZ)
-            details.append(f"📅 <b>{DAYS[start.weekday()]}, {start:%d.%m.%Y}</b>")
+            details.append(f"📅 <b>{tr(DAYS[start.weekday()])}, {start:%d.%m.%Y}</b>")
             end = start + timedelta(minutes=e.get("duration") or 0)
             hours = f"{start:%H:%M}" + (f"–{end:%H:%M}" if e.get("duration") else "")
-            duration = f" · {e['duration']} мин" if e.get("duration") else ""
-            details.append(f"🕒 <b>{hours}</b>{duration} · Дубай")
+            duration = trf(' · {0} мин', format((e['duration']), '')) if e.get("duration") else ""
+            details.append(trf('🕒 <b>{0}</b>{1} · Дубай', format((hours), ''), format((duration), '')))
         elif e.get("duration"):
-            details.append(f"Продолжительность: {e['duration']} мин")
+            details.append(trf('Продолжительность: {0} мин', format((e['duration']), '')))
         if e.get("court"):
             venue.append("📍 <b>" + esc(e["court"]) + "</b>")
         if e.get("location"):
-            venue.append(f'<a href="{esc(e["location"])}">🗺 Открыть карту</a>')
+            venue.append(trf('<a href="{0}">🗺 Открыть карту</a>', format((esc(e["location"])), '')))
         if raw.get("levels"):
-            details.append("Уровни: " + esc(", ".join(e["levels"])))
+            details.append(tr('Уровни: ') + esc(", ".join(e["levels"])))
         if raw.get("price") is not None:
-            participation.append(f"💰 <b>{money(e['price'])} {esc(e.get('currency') or '')}</b> с человека")
+            participation.append(trf('💰 <b>{0} {1}</b> с человека', format((money(e['price'])), ''), format((esc(e.get('currency') or '')), '')))
         if e.get("included"):
-            participation.append("✅ Включено: " + esc(e["included"]))
+            participation.append(tr('✅ Включено: ') + esc(included_label(e["included"])))
         if is_training(e):
-            details.append("<b>Без рейтинга</b>")
-            details.append("Тренер: " + esc(e["coach"][:48]) if e.get("coach") else "Без тренера")
+            details.append(tr('<b>Без рейтинга</b>'))
+            details.append(tr('Тренер: ') + esc(e["coach"][:48]) if e.get("coach") else tr('Без тренера'))
             if e.get("capacity"):
-                signups.append(f"👥 Мест: {e['capacity']}")
+                signups.append(trf('👥 Мест: {0}', format((e['capacity']), '')))
         elif e.get("capacity"):
             courts = e["capacity"] // 4
-            court_label = "корт" if courts == 1 else "корта" if 2 <= courts <= 4 else "кортов"
-            signups.append(f"👥 {e['capacity']} игроков · {courts} {court_label}")
+            court_label = tr('корт') if courts == 1 else tr('корта') if 2 <= courts <= 4 else tr('кортов')
+            signups.append(trf('👥 {0} игроков · {1} {2}', format((e['capacity']), ''), format((courts), ''), format((court_label), '')))
         if raw.get("close_at"):
             close = datetime.fromtimestamp(e["close_at"], TZ).strftime("%d.%m %H:%M")
-            signups.append(f"Запись до {close} (Дубай)")
-        signups.append(f"<b>{STATUSES[e['status']]}</b>")
+            signups.append(trf('Запись до {0} (Дубай)', format((close), '')))
+        signups.append(f"<b>{tr(STATUSES[e['status']])}</b>")
         if e["status"] not in ("draft", "trash"):
-            signups.append(f"<b>Идут: {n}/{e['capacity']}</b>\nОчередь: {waiting} · Думает: {unsure} · Не идут: {no}")
+            signups.append(trf('<b>Идут: {0}/{1}</b>\nОчередь: {2} · Думает: {3} · Не идут: {4}', format((n), ''), format((e['capacity']), ''), format((waiting), ''), format((unsure), ''), format((no), '')))
         text = "\n\n".join("\n".join(block) for block in (lines, details, venue, participation, signups) if block)
-        payment_note = ("\n\n<b>Запись строго после предоплаты ❗️</b>"
+        payment_note = (tr('\n\n<b>Запись строго после предоплаты ❗️</b>')
                         if self.payment_button(e) else "")
         # Keep full names in the paginated list; leave room for its pointer in photo captions.
-        suffix = "\n… Полный список — по кнопке ниже."
-        for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Думает", ("unsure",)), ("Не идут", ("declined",))):
+        suffix = tr('\n… Полный список — по кнопке ниже.')
+        for title, states in ((tr('Идут'), ("confirmed",)), (tr('Очередь'), ("ready",)), (tr('Думает'), ("unsure",)), (tr('Не идут'), ("declined",))):
             selected = [r for r in entries if r["status"] in states]
             if not selected:
                 continue
@@ -379,17 +392,17 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 compact["display"] = compact["display"][:30]
                 if compact.get("nickname"):
                     compact["nickname"] = compact["nickname"][:30]
-                label = (esc(compact["display"].replace("@", "＠")) + " · гость") if r.get("guest") else player(compact)
+                label = (esc(compact["display"].replace("@", "＠")) + tr(' · гость')) if r.get("guest") else player(compact)
                 if not r.get("guest") and (r["user_id"] in checked or (organizer and r["status"] == "confirmed")):
                     rating = self.s.rating_profile(r["user_id"])["rating"]
-                    name = (compact.get("nickname") or compact.get("display") or "Игрок").replace("@", "＠")
+                    name = (compact.get("nickname") or compact.get("display") or tr('Игрок')).replace("@", "＠")
                     label = f"{esc(name)} · {rating:.3f} {esc(compact.get('level') or '—')}"
                 mark = " ☑️" if r["user_id"] in checked else ""
                 line = f"\n{index}. {label}{mark}"
                 if index == 1:
                     line = heading + line
                 if r["status"] in ("unsure", "offered"):
-                    line += " · " + LABELS[r["status"]]
+                    line += " · " + tr(LABELS[r["status"]])
                 if telegram_length(text + line + suffix + payment_note) > budget:
                     return text + suffix + payment_note
                 text += line
@@ -399,32 +412,35 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
     def payment_button(e):
         link = e.get("payment_url")
         if link and e["status"] in ("draft", "published", "closed"):
-            return {"text": "💳 ОПЛАТИТЬ", "url": link, "style": "success"}
+            return {"text": tr('💳 ОПЛАТИТЬ'), "url": link, "style": "success"}
 
-    def event_keyboard(self, eid, event=None):
+    def event_keyboard(self, eid, event=None, group_card=False):
         event = event if event is not None else self.s.event(eid)
-        keyboard = kb([[("Иду", f"go:{eid}"), ("Не иду", f"no:{eid}"), ("Думаю", f"queue:{eid}")],
-                  [("Списки игроков", f"list:{eid}:0")]])
+        keyboard = kb([[(tr('Иду'), f"go:{eid}"), (tr('Не иду'), f"no:{eid}"), (tr('Думаю'), f"queue:{eid}")],
+                  [(tr('Списки игроков'), f"list:{eid}:0")]])
         if button := self.payment_button(event):
             keyboard["inline_keyboard"].insert(0, [button])
+        if group_card and event["status"] in ("published", "closed", "completed"):
+            keyboard["inline_keyboard"].append([{"text":"Translate to English",
+                "url":f"https://t.me/{self.username}?start=en_{eid}"}])
         return keyboard
 
     def roster_text(self, eid, page=0):
         entries = self.public_roster(eid)
         pages = max(1, (len(entries) + 14) // 15)
         page = min(max(0, page), pages - 1)
-        lines = [f"<b>Состав турнира</b> · {page+1}/{pages}"]
+        lines = [trf('<b>Состав турнира</b> · {0}/{1}', format((page+1), ''), format((pages), ''))]
         selected = entries[page*15:(page+1)*15]
         checked = self.s.verified_level_ids()
         for index, r in enumerate(selected, page*15+1):
-            label = esc(r["display"].replace("@", "＠")) + " · гость" if r.get("guest") else player(r)
+            label = esc(r["display"].replace("@", "＠")) + tr(' · гость') if r.get("guest") else player(r)
             if r["user_id"] in checked:
-                name = (r.get("nickname") or r.get("display") or "Игрок").replace("@", "＠")
+                name = (r.get("nickname") or r.get("display") or tr('Игрок')).replace("@", "＠")
                 rating = self.s.rating_profile(r["user_id"])["rating"]
                 label = f"{esc(name)} · {rating:.3f} {esc(r.get('level') or '—')} ☑️"
-            lines.append(f"{index}. {label} — {LABELS[r['status']]}")
+            lines.append(f"{index}. {label} — {tr(LABELS[r['status']])}")
         if not entries:
-            lines.append("Пока никто не записался.")
+            lines.append(tr('Пока никто не записался.'))
         rows = []
         nav = []
         if page:
@@ -433,7 +449,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             nav.append(("→", f"list:{eid}:{page+1}"))
         if nav:
             rows.append(nav)
-        rows.append([("Открыть турнир", f"event:{eid}")])
+        rows.append([(tr('Открыть турнир'), f"event:{eid}")])
         return "\n".join(lines), kb(rows)
 
     def send_photo_card(self, chat, event, keyboard):
@@ -444,13 +460,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
     def show_event(self, uid, eid):
         e = self.s.event(eid)
         if e["status"] in ("draft", "trash") and uid not in self.admins:
-            raise RuleError("Турнир ещё не опубликован.")
+            raise RuleError(tr('Турнир ещё не опубликован.'))
         keyboard = self.event_keyboard(eid, e) if e["status"] not in ("draft", "trash") else (
             {"inline_keyboard": [[self.payment_button(e)]]} if self.payment_button(e) else None)
         if e.get("photo"):
             return self.send_photo_card(uid, e, keyboard)
         return self.send(uid, self.card_text(e), keyboard)
 
+    @russian
     def refresh(self):
         for e in self.s.events():
             if e["status"] in ("draft", "trash") or not e["dirty"]:
@@ -458,7 +475,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             try:
                 group = self.group_id()
                 eid = e["id"]
-                keyboard = self.event_keyboard(eid, e)
+                keyboard = self.event_keyboard(eid, e, group_card=True)
                 if not e["roster_msg"] and not e["photo_msg"] and e.get("photo"):
                     message = self.send_photo_card(group, e, keyboard)
                     with self.s.db() as c:
@@ -541,11 +558,11 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         page = min(max(page, 0), pages-1)
         rows = []
         for e in events[page*10:(page+1)*10]:
-            dt = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m %H:%M") if e.get("start") else "Без даты"
+            dt = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m %H:%M") if e.get("start") else tr('Без даты')
             prefix = "copy" if mode == "copy_events" else "ae" if mode in ("admin_events", "drafts", "trash", "completed_events") else "event"
             ref = f"T-{e['id']:05d} · " if prefix != "event" else ""
-            details = (" · " + (e.get("format") or "Без формата")[:18] + " · " + STATUSES[e["status"]]) if ref else ""
-            rows.append([(f"{ref}{dt} · {(e.get('court') or 'Без названия')[:30]}{details}", f"{prefix}:{e['id']}")])
+            details = (" · " + (format_label(e.get("format")) or tr('Без формата'))[:18] + " · " + tr(STATUSES[e["status"]])) if ref else ""
+            rows.append([(f"{ref}{dt} · {(e.get('court') or tr('Без названия'))[:30]}{details}", f"{prefix}:{e['id']}")])
         nav = []
         if page:
             nav.append(("←", f"eventpage:{mode}:{page-1}"))
@@ -553,59 +570,61 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             nav.append(("→", f"eventpage:{mode}:{page+1}"))
         if nav:
             rows.append(nav)
-        self.send(uid, f"Турниры · {page+1}/{pages}" if events else "В этом разделе пока нет турниров.", kb(rows))
+        self.send(uid, trf('Турниры · {0}/{1}', format((page+1), ''), format((pages), '')) if events else tr('В этом разделе пока нет турниров.'), kb(rows))
 
     def start_registration(self, uid, pending=None):
         self.s.session(uid, {"kind": "register", "step": "level", "pending": pending})
         self.level_prompt(uid)
 
     def level_prompt(self, uid):
-        self.send(uid, "Выберите свой стартовый уровень игры. Далее числовой рейтинг и буквенный уровень будут обновляться по результатам турниров.",
-                  kb([[(f"{level} · {LEVEL_START_RATINGS[level]:.3f}", f"level_v2:{level}")] for i, level in enumerate(self.levels)]))
+        rows = [[(f"{level} · {LEVEL_START_RATINGS[level]:.3f}", f"level_v2:{level}")] for level in self.levels]
+        rows.append([("🇷🇺 Русский" if language() == "en" else "🇬🇧 English",
+                      "lang:ru" if language() == "en" else "lang:en")])
+        self.send(uid, tr('Выберите свой стартовый уровень игры. Далее числовой рейтинг и буквенный уровень будут обновляться по результатам турниров.'), kb(rows))
 
     def admin_menu(self, uid):
         self.admin(uid)
-        self.send(uid, "<b>Административная панель</b>", kb([
-            [("Корты", "courts"), ("Турниры", "admin_events")],
-            [("Тренировка", "new_training")],
-            [("Найти турнир по коду", "tsearch"), ("Найти игрока по коду", "psearch")],
-            [("Черновики", "drafts"), ("Корзина", "trash")],
-            [("Завершённые / результаты", "completed_events")],
-            [("Копировать турнир", "copy_events")],
-            [("Участники", "users:0"), ("Сводка", "tasks")],
-            [("Доступность и запросы 🎾", "avadmin:week")],
-            [("Рассылка", "broadcast"), ("Закреп регистрации", "registration_post")],
-            [("Настройки", "settings"), ("Как считается рейтинг", "rating_rules")],
-            *([[("Антиспам", "spam")]] if uid == self.owner else []),
+        self.send(uid, tr('<b>Административная панель</b>'), kb([
+            [(tr('Корты'), "courts"), (tr('Турниры'), "admin_events")],
+            [(tr('Тренировка'), "new_training")],
+            [(tr('Найти турнир по коду'), "tsearch"), (tr('Найти игрока по коду'), "psearch")],
+            [(tr('Черновики'), "drafts"), (tr('Корзина'), "trash")],
+            [(tr('Завершённые / результаты'), "completed_events")],
+            [(tr('Копировать турнир'), "copy_events")],
+            [(tr('Участники'), "users:0"), (tr('Сводка'), "tasks")],
+            [(tr('Доступность и запросы 🎾'), "avadmin:week")],
+            [(tr('Рассылка'), "broadcast"), (tr('Закреп регистрации'), "registration_post")],
+            [(tr('Настройки'), "settings"), (tr('Как считается рейтинг'), "rating_rules")],
+            *([[(tr('Антиспам'), "spam")]] if uid == self.owner else []),
         ]))
 
     def admin_event(self, uid, eid):
         self.admin(uid)
         e = self.s.event(eid)
         if e["status"] in ("draft", "trash"):
-            rows = ([[("Продолжить", f"edit:{eid}"), ("Предпросмотр", f"preview:{eid}")],
-                     [("Ссылка на оплату", f"edit_pay_url:{eid}")],
-                     [("Опубликовать", f"publish:{eid}"), ("В корзину", f"trash_draft:{eid}")],
-                      [("Добавить гостя без регистрации", f"signup_guest:{eid}"), ("Гости", f"signup_guests:{eid}")]]
+            rows = ([[(tr('Продолжить'), f"edit:{eid}"), (tr('Предпросмотр'), f"preview:{eid}")],
+                     [(tr('Ссылка на оплату'), f"edit_pay_url:{eid}")],
+                     [(tr('Опубликовать'), f"publish:{eid}"), (tr('В корзину'), f"trash_draft:{eid}")],
+                      [(tr('Добавить гостя без регистрации'), f"signup_guest:{eid}"), (tr('Гости'), f"signup_guests:{eid}")]]
                     if e["status"] == "draft" else
-                    [[("Восстановить", f"restore_draft:{eid}"), ("Удалить навсегда", f"delete_draft:{eid}")]])
+                    [[(tr('Восстановить'), f"restore_draft:{eid}"), (tr('Удалить навсегда'), f"delete_draft:{eid}")]])
             self.send(uid, self.card_text(e, organizer=True), kb(rows))
             return
         if e["status"] == "completed" and is_training(e):
-            self.send(uid,self.card_text(e,organizer=True) + "\n\nТренировка завершена. Рейтинг не начислялся.",
-                      kb([[("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить тренировку", f"repeat:{eid}")],
-                          [("Завершённые", "completed_events")]]))
+            self.send(uid,self.card_text(e,organizer=True) + tr('\n\nТренировка завершена. Рейтинг не начислялся.'),
+                      kb([[(tr('Игроки / оплаты'), f"participants:{eid}:0"), (tr('Повторить тренировку'), f"repeat:{eid}")],
+                          [(tr('Завершённые'), "completed_events")]]))
             return
         if e["status"] == "completed":
             places = self.s.results(eid)
-            label = "Изменить результаты" if places else "Ввести результаты"
+            label = tr('Изменить результаты') if places else tr('Ввести результаты')
             self.send(uid, self.card_text(e, organizer=True))
             self.send(uid, self.results_text(eid, places), kb([
                 [(label, f"complete:{eid}")],
-                [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
-                *([[("Раунды и счёт", f"lr_hub:{eid}")]] if self.live_format(e) else []),
-                [("Срок оплаты", f"pay_setup:{eid}"), ("Завершённые турниры", "completed_events")],
-                *([] if places else [[("Внести пропущенного игрока", f"add:{eid}")]])]))
+                [(tr('Игроки / оплаты'), f"participants:{eid}:0"), (tr('Повторить турнир'), f"repeat:{eid}")],
+                *([[(tr('Раунды и счёт'), f"lr_hub:{eid}")]] if self.live_format(e) else []),
+                [(tr('Срок оплаты'), f"pay_setup:{eid}"), (tr('Завершённые турниры'), "completed_events")],
+                *([] if places else [[(tr('Внести пропущенного игрока'), f"add:{eid}")]])]))
             return
         entries = self.s.entries(eid)
         active = [r for r in entries if r["status"] == "confirmed"]
@@ -614,23 +633,20 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         remaining = sum(e["price"] for r in active if not r["paid"])
         other_paid = sum(r["paid"] and r["status"] != "confirmed" for r in entries)
         self.send(uid, self.card_text(e, organizer=True) +
-                  f"\n\n<b>Только для администрации</b>\nОплатили: {len(paid)} из {len(active)}"
-                  f"\nПолучено (включая отмены): {money(received)} {esc(e['currency'])}"
-                  f"\nОсталось по текущему составу: {money(remaining)} {esc(e['currency'])}"
-                  f"\nОплаты вне основного состава для проверки: {other_paid}",
+                  trf('\n\n<b>Только для администрации</b>\nОплатили: {0} из {1}\nПолучено (включая отмены): {2} {3}\nОсталось по текущему составу: {4} {5}\nОплаты вне основного состава для проверки: {6}', format((len(paid)), ''), format((len(active)), ''), format((money(received)), ''), format((esc(e['currency'])), ''), format((money(remaining)), ''), format((esc(e['currency'])), ''), format((other_paid), '')),
                   kb([
-                      [("Предпросмотр", f"preview:{eid}"), ("Редактировать", f"edit:{eid}")],
-                      *([[("Ссылка на оплату", f"edit_pay_url:{eid}")]] if e["status"] in ("published", "closed") else []),
-                      [("Игроки / оплаты", f"participants:{eid}:0"), ("Повторить турнир", f"repeat:{eid}")],
-                      [("Опубликовать", f"publish:{eid}"), ("Закрыть запись", f"close:{eid}")],
-                      *([[("Раунды и счёт", f"lr_hub:{eid}")]] if self.live_format(e) and e["status"] in ("published", "closed") else []),
-                      [(("Завершить тренировку", f"finish_training:{eid}") if is_training(e) else
-                         ("Завершить", f"complete:{eid}")), ("Отменить", f"cancel_event:{eid}")],
-                      [("Рассылка игрокам", f"broadcast_event:{eid}"), ("Закрепить", f"pin:{eid}")],
-                      [("Добавить игрока", f"add:{eid}")],
-                      *([[("Добавить гостя без регистрации", f"signup_guest:{eid}"), ("Гости", f"signup_guests:{eid}")]]
+                      [(tr('Предпросмотр'), f"preview:{eid}"), (tr('Редактировать'), f"edit:{eid}")],
+                      *([[(tr('Ссылка на оплату'), f"edit_pay_url:{eid}")]] if e["status"] in ("published", "closed") else []),
+                      [(tr('Игроки / оплаты'), f"participants:{eid}:0"), (tr('Повторить турнир'), f"repeat:{eid}")],
+                      [(tr('Опубликовать'), f"publish:{eid}"), (tr('Закрыть запись'), f"close:{eid}")],
+                      *([[(tr('Раунды и счёт'), f"lr_hub:{eid}")]] if self.live_format(e) and e["status"] in ("published", "closed") else []),
+                      [((tr('Завершить тренировку'), f"finish_training:{eid}") if is_training(e) else
+                         (tr('Завершить'), f"complete:{eid}")), (tr('Отменить'), f"cancel_event:{eid}")],
+                      [(tr('Рассылка игрокам'), f"broadcast_event:{eid}"), (tr('Закрепить'), f"pin:{eid}")],
+                      [(tr('Добавить игрока'), f"add:{eid}")],
+                      *([[(tr('Добавить гостя без регистрации'), f"signup_guest:{eid}"), (tr('Гости'), f"signup_guests:{eid}")]]
                          if e["status"] in ("published", "closed") else []),
-                      *([[("Срок оплаты", f"pay_setup:{eid}")]] if e["status"] in ("published", "closed") else []),
+                      *([[(tr('Срок оплаты'), f"pay_setup:{eid}")]] if e["status"] in ("published", "closed") else []),
                   ]))
 
     def payment_timer_callback(self, uid, parts):
@@ -638,40 +654,40 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         timer = self.s.payment_timer(eid)
         if parts[0] == "pay_setup":
             if self.s.event(eid)["status"] not in ("published", "closed", "completed"):
-                raise RuleError("Срок оплаты доступен только для опубликованного или проведённого турнира.")
+                raise RuleError(tr('Срок оплаты доступен только для опубликованного или проведённого турнира.'))
             if timer and timer["state"] in ("armed", "expired"):
                 due = datetime.fromtimestamp(timer["due"], TZ).strftime("%d.%m %H:%M")
-                status = f"Срок оплаты: {due} (Дубай)." if timer["state"] == "armed" else "Срок оплаты истёк. Организатор таймера может выбрать действие в уведомлении."
-                self.send(uid, status, kb([[("К турниру", f"ae:{eid}")]]))
+                status = trf('Срок оплаты: {0} (Дубай).', format((due), '')) if timer["state"] == "armed" else tr('Срок оплаты истёк. Организатор таймера может выбрать действие в уведомлении.')
+                self.send(uid, status, kb([[(tr('К турниру'), f"ae:{eid}")]]))
                 return
             version = timer["version"] if timer else 0
-            prompt = "Напомнить вам по истечении срока оплаты через…"
+            prompt = tr('Напомнить вам по истечении срока оплаты через…')
             action = "start"
         else:
             version = int(parts[2])
             action = parts[3]
             if action != "more":
                 if action not in ("start", "extend", "remind", "skip"):
-                    raise RuleError("Кнопка устарела.")
+                    raise RuleError(tr('Кнопка устарела.'))
                 hours = int(parts[4]) if action in ("start", "extend") else None
                 due = self.s.payment_timer_action(uid, eid, version, action, hours)
                 if action in ("start", "extend"):
                     until = datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M")
-                    response = f"Срок оплаты: {until} (Дубай). Тогда бот напомнит вам, а не игрокам."
+                    response = trf('Срок оплаты: {0} (Дубай). Тогда бот напомнит вам, а не игрокам.', format((until), ''))
                 elif action == "remind":
-                    response = "Запрошено личное напоминание только подтвердившим участие без отметки об оплате."
+                    response = tr('Запрошено личное напоминание только подтвердившим участие без отметки об оплате.')
                 else:
-                    response = "Пропущено. Игрокам ничего не отправлено."
-                self.send(uid, response, kb([[("К турниру", f"ae:{eid}")]]))
+                    response = tr('Пропущено. Игрокам ничего не отправлено.')
+                self.send(uid, response, kb([[(tr('К турниру'), f"ae:{eid}")]]))
                 return
             if (not timer or timer["version"] != version or timer["admin_id"] != uid or
                     timer["state"] != "expired" or self.s.event(eid)["status"] not in ("published", "closed", "completed")):
-                raise RuleError("Кнопка устарела или предназначена другому администратору.")
-            prompt = "На сколько продлить срок оплаты с этого момента?"
+                raise RuleError(tr('Кнопка устарела или предназначена другому администратору.'))
+            prompt = tr('На сколько продлить срок оплаты с этого момента?')
             action = "extend"
-        self.send(uid, f"Турнир T-{eid:05d}. {prompt}",
-                  kb([[(f"{hours} ч", f"pay:{eid}:{version}:{action}:{hours}") for hours in (1, 2, 3, 4)],
-                      [("К турниру", f"ae:{eid}")]]))
+        self.send(uid, trf('Турнир T-{0}. {1}', format((eid), f'05d'), format((prompt), '')),
+                  kb([[(trf('{0} ч', format((hours), '')), f"pay:{eid}:{version}:{action}:{hours}") for hours in (1, 2, 3, 4)],
+                      [(tr('К турниру'), f"ae:{eid}")]]))
 
     @staticmethod
     def player_search_key(text):
@@ -698,7 +714,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         pages = max(1, (len(rows)+9)//10)
         page = min(max(page, 0), pages-1)
         checked = self.s.verified_level_ids() if eid is not None else set()
-        buttons = [[("Найти игрока", "users_search")]] if eid is None else []
+        buttons = [[(tr('Найти игрока'), "users_search")]] if eid is None else []
         for r in rows[page*10:(page+1)*10]:
             rid = r.get("user_id", r.get("id"))
             label = (r.get("nickname") or r.get("full_name") or r.get("username") or r["display"])[:35]
@@ -717,7 +733,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             else:
                 rating = self.s.rating_profile(rid)
                 mark = " ☑️" if rid in checked else ""
-                paid = "✓ Оплачено" if r["paid"] else "Не оплачено"
+                paid = tr('✓ Оплачено') if r["paid"] else tr('Не оплачено')
                 label = f"{label} · {rating['rating']:.3f} {rating.get('level') or '—'}{mark} · {paid}"
                 action = f"participant:{eid}:{rid}"
             buttons.append([(label, action)])
@@ -731,17 +747,17 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             buttons.append(nav)
         if search:
             self.s.session(uid,{**search, "page":page})
-            text = f"Поиск: <b>{esc(search['query'])}</b> · найдено: {len(rows)}"
+            text = trf('Поиск: <b>{0}</b> · найдено: {1}', format((esc(search['query'])), ''), format((len(rows)), ''))
             if rows:
-                text += f" · страница {page+1}/{pages}"
+                text += trf(' · страница {0}/{1}', format((page+1), ''), format((pages), ''))
             else:
-                text += "\nПопробуйте другую часть имени. Видны только зарегистрированные в боте."
-            buttons.append([("Все участники", "users:0")])
+                text += tr('\nПопробуйте другую часть имени. Видны только зарегистрированные в боте.')
+            buttons.append([(tr('Все участники'), "users:0")])
         else:
-            text = f"Участники · {page+1}/{pages} · всего {len(rows)}"
+            text = trf('Участники · {0}/{1} · всего {2}', format((page+1), ''), format((pages), ''), format((len(rows)), ''))
             if eid is None:
                 count = sum(bool(r["upcoming"]) for r in rows)
-                text += f"\n🟢 Записаны на будущие игры: {count} · — пока без места в рейтинге."
+                text += trf('\n🟢 Записаны на будущие игры: {0} · — пока без места в рейтинге.', format((count), ''))
         self.send(uid, text, kb(buttons))
 
     def withdraw_prompt(self, uid, eid, target):
@@ -752,71 +768,69 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.pause_wizard(uid)
         self.s.session(uid, {"kind":"withdraw_review","token":token,"eid":eid,
                               "target":target,"expected":expected})
-        text = f"Снять игрока {player(profile)} с турнира T-{eid:05d}? Место освободится."
+        text = trf('Снять игрока {0} с турнира T-{1}? Место освободится.', format((player(profile)), ''), format((eid), f'05d'))
         if expected[3]:
-            text += "\nОтметка об оплате сохранится для проверки. Возврат не производится автоматически."
-        self.send(uid, text, kb([[("Подтвердить снятие", f"withdraw_yes:{token}"),
-                                 ("Отмена", f"withdraw_no:{token}")]]))
+            text += tr('\nОтметка об оплате сохранится для проверки. Возврат не производится автоматически.')
+        self.send(uid, text, kb([[(tr('Подтвердить снятие'), f"withdraw_yes:{token}"),
+                                 (tr('Отмена'), f"withdraw_no:{token}")]]))
 
     def person(self, uid, target, eid=None, return_page=None):
         self.admin(uid)
         u = self.s.user(target)
         if not u:
-            raise RuleError("Игрок не найден.")
+            raise RuleError(tr('Игрок не найден.'))
         checked = target in self.s.verified_level_ids()
         text = player(u)
-        text += f"\n🎾 Сыграно турниров: {self.s.tournaments_played(target)}"
+        text += trf('\n🎾 Сыграно турниров: {0}', format((self.s.tournaments_played(target)), ''))
         text += "\n" + self.rating_profile_text(target, checked=checked)
-        rows = [[("Изменить уровень", f"changelevel:{target}:{eid or 0}")]]
+        rows = [[(tr('Изменить уровень'), f"changelevel:{target}:{eid or 0}")]]
         if u.get("level"):
             current_level = self.s.rating_profile(target)["level"]
             back = f":{return_page}" if return_page is not None else ""
-            rows.append([("Снять подтверждение уровня" if checked else "☑️ Подтвердить уровень",
+            rows.append([(tr('Снять подтверждение уровня') if checked else tr('☑️ Подтвердить уровень'),
                           f"verify_level:{target}:{current_level}:{int(not checked)}:{eid or 0}{back}")])
         group = self.s.get_setting("group_id", self.group)
         if group and checked:
-            rows.append([("Тег уровня в чате · тест", f"tag_level_test:{target}")])
+            rows.append([(tr('Тег уровня в чате · тест'), f"tag_level_test:{target}")])
         if group and self.s.roster_level_tag(int(group), target):
-            rows.append([("Убрать тестовый тег из чата", f"tag_level_clear:{target}")])
+            rows.append([(tr('Убрать тестовый тег из чата'), f"tag_level_clear:{target}")])
         if u["dm_error"]:
-            text += "\n⚠ Личные сообщения не доставлены."
+            text += tr('\n⚠ Личные сообщения не доставлены.')
         if eid is not None:
             en = self.s.entry(eid, target)
             if not en:
-                raise RuleError("Нет записи игрока.")
-            text += f"\nСтатус: {LABELS[en['status']]}\nОплата: " + ("Оплачено" if en["paid"] else "Не оплачено")
+                raise RuleError(tr('Нет записи игрока.'))
+            text += trf('\nСтатус: {0}\nОплата: ', format((tr(LABELS[en['status']])), '')) + (tr('Оплачено') if en["paid"] else tr('Не оплачено'))
             event = self.s.event(eid)
-            rows += [[("Оплачено", f"paid:{eid}:{target}:1"), ("Не оплачено", f"paid:{eid}:{target}:0")],
-                     [("В основной состав", f"move:{eid}:{target}:go")]]
+            rows += [[(tr('Оплачено'), f"paid:{eid}:{target}:1"), (tr('Не оплачено'), f"paid:{eid}:{target}:0")],
+                     [(tr('В основной состав'), f"move:{eid}:{target}:go")]]
             if en["status"] == "confirmed":
                 if event["status"] in ("published", "closed"):
-                    rows += [[("Снять с турнира", f"withdraw:{eid}:{target}"),
-                              ("Статус «Думает»", f"move:{eid}:{target}:queue")]]
+                    rows += [[(tr('Снять с турнира'), f"withdraw:{eid}:{target}"),
+                              (tr('Статус «Думает»'), f"move:{eid}:{target}:queue")]]
             else:
-                rows += [[("Статус «Думает»", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
+                rows += [[(tr('Статус «Думает»'), f"move:{eid}:{target}:queue"), (tr('Не идёт'), f"move:{eid}:{target}:no")]]
             if en["status"] == "confirmed":
                 if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
-                    rows += [[("Заменить игрока", f"rstart:{eid}:{target}")]]
+                    rows += [[(tr('Заменить игрока'), f"rstart:{eid}:{target}")]]
         s = self.s.session(uid) if eid is None else None
         if return_page is not None:
-            rows.append([("К участникам", f"users:{return_page}")])
+            rows.append([(tr('К участникам'), f"users:{return_page}")])
         elif s and s.get("kind") == "users_search" and s.get("query"):
-            rows.append([("К результатам поиска", f"users_search_page:{s['token']}:{s.get('page',0)}")])
+            rows.append([(tr('К результатам поиска'), f"users_search_page:{s['token']}:{s.get('page',0)}")])
         self.send(uid, text, kb(rows))
 
     def personal_history(self, uid, page=0):
         history = self.s.player_history(uid, page)
-        lines = [f"<b>Мои результаты 🎾</b> · {history['page']+1}/{history['pages']}"]
+        lines = [trf('<b>Мои результаты 🎾</b> · {0}/{1}', format((history['page']+1), ''), format((history['pages']), ''))]
         if not history["rows"]:
-            lines.append("История появится после того, как администратор подтвердит ваши итоговые места в турнире.")
+            lines.append(tr('История появится после того, как администратор подтвердит ваши итоговые места в турнире.'))
         for row in history["rows"]:
-            date = datetime.fromtimestamp(row["start"], TZ).strftime("%d.%m.%Y") if row["start"] else "Без даты"
+            date = datetime.fromtimestamp(row["start"], TZ).strftime("%d.%m.%Y") if row["start"] else tr('Без даты')
             delta = format_rating_delta(row["delta"])
-            label = esc(row["format"][:40])
+            label = esc(format_label(row["format"])[:40])
             court = " · " + esc(row["court"][:40]) if row["court"] else ""
-            lines.append(f"\n<b>{date} · {label}</b>{court}\n"
-                         f"Место: {row['place']} из {row['participants']}\n"
-                         f"Рейтинг: {row['before_rating']:.3f} → {row['after_rating']:.3f} ({delta}) · {esc(row['level'])}")
+            lines.append(trf('\n<b>{0} · {1}</b>{2}\nМесто: {3} из {4}\nРейтинг: {5} → {6} ({7}) · {8}', format((date), ''), format((label), ''), format((court), ''), format((row['place']), ''), format((row['participants']), ''), format((row['before_rating']), f'.3f'), format((row['after_rating']), f'.3f'), format((delta), ''), format((esc(row['level'])), '')))
         rows = []
         nav = []
         if history["page"]:
@@ -825,48 +839,48 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             nav.append(("→", f"history:{history['page']+1}"))
         if nav:
             rows.append(nav)
-        rows.append([("Мой профиль", "profile"), ("Меню", "menu")])
+        rows.append([(tr('Мой профиль'), "profile"), (tr('Меню'), "menu")])
         self.send(uid, "\n".join(lines), kb(rows))
 
     def rating_profile_text(self, uid, checked=False):
         rating = self.s.rating_profile(uid)
         level = esc(rating.get("level") or "—")
-        text = f"Мой Рейтинг 🏆: {rating['rating']:.3f}"
+        text = trf('Мой Рейтинг 🏆: {0}', format((rating['rating']), f'.3f'))
         if checked:
             text += f" {level} ☑️"
         ref = self.s.player_ref(uid)
         if ref:
-            text += f"\nКод игрока: <code>{ref}</code>"
+            text += trf('\nКод игрока: <code>{0}</code>', format((ref), ''))
         if not checked:
-            text += "\nУровень игры: " + level
+            text += tr('\nУровень игры: ') + level
         if rating["rank"] is not None:
-            text += f"\n📊 Место в группе: {rating['rank']}"
+            text += trf('\n📊 Место в группе: {0}', format((rating['rank']), ''))
             delta = rating["last_delta"]
-            text += f"\nПоследний турнир: {format_rating_delta(delta)}"
-        text += f"\n🏆 Побед: {rating['wins']} · Турниров в рейтинге: {rating['rated_events']}"
+            text += trf('\nПоследний турнир: {0}', format((format_rating_delta(delta)), ''))
+        text += trf('\n🏆 Побед: {0} · Турниров в рейтинге: {1}', format((rating['wins']), ''), format((rating['rated_events']), ''))
         if rating["seed_pending"]:
-            text += "\n⚠ Уровень C− больше не используется. Обратитесь к администратору для уточнения уровня и стартового рейтинга."
+            text += tr('\n⚠ Уровень C− больше не используется. Обратитесь к администратору для уточнения уровня и стартового рейтинга.')
         if rating["rated_events"] < 3:
-            text += "\nПредварительный рейтинг: первые 3 турнира."
+            text += tr('\nПредварительный рейтинг: первые 3 турнира.')
         return text
 
     def ranking(self, chat, level="all", page=0):
         if level != "all" and level not in self.levels:
-            raise RuleError("Неизвестный уровень фильтра.")
+            raise RuleError(tr('Неизвестный уровень фильтра.'))
         players = self.s.leaderboard(None if level == "all" else level)
         pages = max(1, (len(players)+9)//10)
         page = min(max(page, 0), pages-1)
-        text = [f"<b>Мой Рейтинг 🏆 · {esc(level) if level != 'all' else 'Все уровни'}</b>",
-                f"Страница {page+1}/{pages} · без срока действия"]
+        text = [trf('<b>Мой Рейтинг 🏆 · {0}</b>', format((esc(level) if level != 'all' else tr('Все уровни')), '')),
+                trf('Страница {0}/{1} · без срока действия', format((page+1), ''), format((pages), ''))]
         checked = self.s.verified_level_ids()
         for i, player in enumerate(players[page*10:(page+1)*10], start=page*10+1):
             name = player["display"].replace("@", "＠")[:40]
-            flag = " · предвар." if player["rated_events"] < 3 else ""
+            flag = tr(' · предвар.') if player["rated_events"] < 3 else ""
             mark = " ☑️" if player["user_id"] in checked else ""
             text.append(f"{i}. {esc(name)} · <b>{player['rating']:.3f}</b> · {esc(player.get('level') or '—')}{mark}{flag}")
         if not players:
-            text.append("Пока нет результатов. Рейтинг появится после подтверждения итогов турнира.")
-        rows = [[("Все", "ranking:all:0")]]
+            text.append(tr('Пока нет результатов. Рейтинг появится после подтверждения итогов турнира.'))
+        rows = [[(tr('Все'), "ranking:all:0")]]
         filters = [(value, f"ranking:{value}:0") for value in self.levels]
         rows += [filters[i:i+4] for i in range(0, len(filters), 4)]
         nav = []
@@ -877,38 +891,28 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if nav:
             rows.append(nav)
         if chat in self.admins:
-            rows.append([("Как считается рейтинг", "rating_rules")])
+            rows.append([(tr('Как считается рейтинг'), "rating_rules")])
         self.send(chat, "\n".join(text), kb(rows))
 
     def rating_rules(self, chat):
         self.admin(chat)
         seeds = "; ".join(f"{name} — {seed:.3f}" for name, _, seed in LEVEL_BANDS)
-        thresholds = "; ".join(f"{name} от {minimum:.3f}" for name, minimum, _ in LEVEL_BANDS)
-        self.send(chat, "<b>Как считается рейтинг</b>\n"
-                  f"Старт по уровню: {seeds}.\n"
-                  "Срока действия и сезонного обнуления нет.\n"
-                  "По местам или итоговым очкам бот сравнивает вас со всем составом по рейтингу до игры. В режиме очков учитывается относительная разница итогов, а в режиме раундов — состав сыгравших пар и счёт.\n"
-                  "В новых турнирах со счётом по раундам, победа в раунде даёт положительный вклад, поражение — отрицательный. Разница в счёте меняет величину, а не знак. "
-                  "Сила соперников по-прежнему влияет на прибавку. Первое место в новом рейтинговом турнире даёт не меньше +0.020, в том числе при общем первом месте.\n"
-                  "Для новых результатов во всех форматах: максимум ±0.25 за каждый из первых 3 рейтинговых турниров и ±0.15 далее. Рейтинг не опускается ниже нуля; бонуса за участие нет.\n"
-                  "Ничья даёт сигнал 0.50. При вводе только мест или сумм очков обработка не менялась. Старые турниры сохраняют прежнюю формулу.\n"
-                  "При исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\n"
-                  f"После учтённых турниров буквенный уровень определяется текущим рейтингом: {thresholds}.\n"
-                  "В промежутках до следующего порога сохраняется нижняя категория. Это внутренняя шкала сообщества.")
+        thresholds = "; ".join(trf('{0} от {1}', format((name), ''), format((minimum), f'.3f')) for name, minimum, _ in LEVEL_BANDS)
+        self.send(chat, trf('<b>Как считается рейтинг</b>\nСтарт по уровню: {0}.\nСрока действия и сезонного обнуления нет.\nПо местам или итоговым очкам бот сравнивает вас со всем составом по рейтингу до игры. В режиме очков учитывается относительная разница итогов, а в режиме раундов — состав сыгравших пар и счёт.\nВ новых турнирах со счётом по раундам, победа в раунде даёт положительный вклад, поражение — отрицательный. Разница в счёте меняет величину, а не знак. Сила соперников по-прежнему влияет на прибавку. Первое место в новом рейтинговом турнире даёт не меньше +0.020, в том числе при общем первом месте.\nДля новых результатов во всех форматах: максимум ±0.25 за каждый из первых 3 рейтинговых турниров и ±0.15 далее. Рейтинг не опускается ниже нуля; бонуса за участие нет.\nНичья даёт сигнал 0.50. При вводе только мест или сумм очков обработка не менялась. Старые турниры сохраняют прежнюю формулу.\nПри исправлении старых результатов пересчитывается вся последующая история, без повторных начислений.\nПосле учтённых турниров буквенный уровень определяется текущим рейтингом: {1}.\nВ промежутках до следующего порога сохраняется нижняя категория. Это внутренняя шкала сообщества.', format((seeds), ''), format((thresholds), '')))
 
     def results_text(self, eid, places, include_rating=True):
         names = {r["user_id"]: r["display"] for r in self.s.entries(eid)}
         if not places:
-            return "<b>Итоговые места пока не указаны.</b>"
-        rows = ["<b>🏆 Результаты турнира</b>"]
+            return tr('<b>Итоговые места пока не указаны.</b>')
+        rows = [tr('<b>🏆 Результаты турнира</b>')]
         changes = self.s.event_rating_changes(eid) if include_rating else {}
         for uid, place in sorted(places.items(), key=lambda item: (item[1], item[0])):
-            name = names.get(uid, "Игрок").replace("@", "＠")
+            name = names.get(uid, tr('Игрок')).replace("@", "＠")
             short = name
             while len(esc(short)) > 70:
                 short = short[:-1]
             label = esc(short) + ("…" if short != name else "")
-            line = f"{place} место — {label}"
+            line = trf('{0} место — {1}', format((place), ''), format((label), ''))
             if uid in changes:
                 history = changes[uid]
                 delta = history["delta"]
@@ -920,9 +924,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.admin(uid)
         e = self.s.event(eid)
         if is_training(e):
-            raise RuleError("Тренировка не влияет на рейтинг. Используйте «Завершить тренировку».")
+            raise RuleError(tr('Тренировка не влияет на рейтинг. Используйте «Завершить тренировку».'))
         if e["status"] not in ("published", "closed", "completed"):
-            raise RuleError("Этот турнир нельзя завершить или изменить его результаты.")
+            raise RuleError(tr('Этот турнир нельзя завершить или изменить его результаты.'))
         self.pause_wizard(uid)
         participants = [r["user_id"] for r in self.s.entries(eid) if r["status"] == "confirmed"]
         previous = self.s.results(eid)
@@ -942,40 +946,37 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if index < len(participants):
             names = {r["user_id"]: r["display"] for r in self.s.entries(eid)}
             target = participants[index]
-            text = (f"🏆 Турнир T-{eid:05d} · итоги {index+1}/{len(participants)}\n"
-                    f"Какое место занял(а) {esc(names.get(target, 'Игрок'))}?\n"
-                    "Выберите кнопку или введите номер места сообщением.\n"
-                    "Одинаковые места допустимы, например для игроков одной пары.")
+            text = (trf('🏆 Турнир T-{0} · итоги {1}/{2}\nКакое место занял(а) {3}?\nВыберите кнопку или введите номер места сообщением.\nОдинаковые места допустимы, например для игроков одной пары.', format((eid), f'05d'), format((index+1), ''), format((len(participants)), ''), format((esc(names.get(target, tr('Игрок')))), '')))
             options = [(str(n), f"placing:{token}:{n}") for n in range(1, len(participants)+1)]
             rows = [options[i:i+4] for i in range(0, len(options), 4)]
             if str(target) in session["places"]:
-                text += f"\nСохранённое в форме место: {session['places'][str(target)]}"
+                text += trf('\nСохранённое в форме место: {0}', format((session['places'][str(target)]), ''))
         else:
             places = {int(k):v for k,v in session["places"].items()}
-            text = f"Турнир T-{eid:05d} · проверьте итоговые места\n\n" + self.results_text(eid, places, include_rating=False)
+            text = trf('Турнир T-{0} · проверьте итоговые места\n\n', format((eid), f'05d')) + self.results_text(eid, places, include_rating=False)
             if session.get("scoring"):
                 config = session["scoring"]
-                label = "итоговые очки (равное число игр)" if config["mode"] == "points" else "фактические пары и счёт"
-                text += f"\n\nРейтинг: {label} · строк: {len(config['rows'])}."
+                label = tr('итоговые очки (равное число игр)') if config["mode"] == "points" else tr('фактические пары и счёт')
+                text += trf('\n\nРейтинг: {0} · строк: {1}.', format((label), ''), format((len(config['rows'])), ''))
                 names = {r["user_id"]: r["display"] for r in self.s.entries(eid)}
                 if config["mode"] == "points":
                     numbers = {player_id:i for i,player_id in enumerate(participants, 1)}
                     for player_id, total in sorted(config["rows"], key=lambda row: (-row[1], row[0])):
-                        text += f"\n{numbers[player_id]}. {esc(names.get(player_id, 'Игрок')[:28])}: {total}"
+                        text += f"\n{numbers[player_id]}. {esc(names.get(player_id, tr('Игрок'))[:28])}: {total}"
                 else:
                     numbers = {player_id:i for i,player_id in enumerate(participants, 1)}
                     for a,b,c,d,x,y in config["rows"][:6]:
                         text += f"\n{numbers[a]}+{numbers[b]} — {numbers[c]}+{numbers[d]}: {x}:{y}"
                     if len(config["rows"]) > 6:
-                        text += f"\nПоказаны первые 6 из {len(config['rows'])} раундов."
-            text += "\n\nПодтверждение сохранит результаты и завершит турнир."
-            rows.append([("Подтвердить результаты", f"results_save:{token}")])
+                        text += trf('\nПоказаны первые 6 из {0} раундов.', format((len(config['rows'])), ''))
+            text += tr('\n\nПодтверждение сохранит результаты и завершит турнир.')
+            rows.append([(tr('Подтвердить результаты'), f"results_save:{token}")])
         if not session["previous"] or self.s.get_setting(f"event_scoring:{eid}"):
-            rows.append([("Итоговые очки", f"results_scores:{token}:points"),
-                         ("Счёт раундов / пар", f"results_scores:{token}:rounds")])
+            rows.append([(tr('Итоговые очки'), f"results_scores:{token}:points"),
+                         (tr('Счёт раундов / пар'), f"results_scores:{token}:rounds")])
         if index > 0:
-            rows.append([("Назад", f"results_back:{token}")])
-        rows.append([("Отмена", f"results_cancel:{token}")])
+            rows.append([(tr('Назад'), f"results_back:{token}")])
+        rows.append([(tr('Отмена'), f"results_cancel:{token}")])
         self.s.session(uid, session)
         self.send(uid, text, kb(rows))
 
@@ -983,13 +984,13 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.admin(uid)
         session = self.s.session(uid)
         if not session or session.get("kind") != "results" or (token and session.get("token") != token):
-            raise RuleError("Эта форма результатов устарела. Откройте турнир в админке заново.")
+            raise RuleError(tr('Эта форма результатов устарела. Откройте турнир в админке заново.'))
         return session
 
     def record_place(self, uid, session, place):
         count = len(session["participants"])
         if not 1 <= place <= count or session["index"] >= count:
-            raise RuleError(f"Введите номер места от 1 до {count}.")
+            raise RuleError(trf('Введите номер места от 1 до {0}.', format((count), '')))
         target = session["participants"][session["index"]]
         session["places"][str(target)] = place
         session["index"] += 1
@@ -1029,7 +1030,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             if eid and self.s.event(eid)["status"] != "draft":
                 session["eid"] = None
             self.persist_wizard(uid, session)
-            self.send(uid, f"Черновик №{session['eid']} сохранён. Продолжить можно в разделе «Черновики».")
+            self.send(uid, trf('Черновик №{0} сохранён. Продолжить можно в разделе «Черновики».', format((session['eid']), '')))
         self.s.session(uid, clear=True)
 
     def wizard_prompt(self, uid, session, preserve_token=False):
@@ -1049,15 +1050,15 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.wizard_prompt(uid, session)
             return
         key, prompt = FIELDS[index]
-        prompt = prompt.replace(" Для черновика можно отправить «-».", "")
+        prompt = tr(prompt.replace(" Для черновика можно отправить «-».", ""))
         if key == "capacity" and is_training(session["data"]):
-            prompt = "Сколько участников может записаться на тренировку? От 1 до 24."
+            prompt = tr('Сколько участников может записаться на тренировку? От 1 до 24.')
         if key == "price" and session["data"].get("currency", AED) != AED:
-            prompt = f"Стоимость с человека в {esc(session['data']['currency'])} (валюта существующего турнира):"
+            prompt = trf('Стоимость с человека в {0} (валюта существующего турнира):', format((esc(session['data']['currency'])), ''))
         if key == "levels":
-            prompt = "Отметьте допустимые уровни. Повторное нажатие снимает отметку. Затем нажмите «Готово»."
+            prompt = tr('Отметьте допустимые уровни. Повторное нажатие снимает отметку. Затем нажмите «Готово».')
         if key == "close_at":
-            prompt = "Окончание записи по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ. Пропуск — запись до начала игры."
+            prompt = tr('Окончание записи по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ. Пропуск — запись до начала игры.')
         token = session.get("token") if preserve_token else secrets.token_hex(4)
         session["token"] = token
         session["level_catalog"] = "v3"
@@ -1068,31 +1069,31 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     for i, level in enumerate(self.levels)]
         elif key == "included":
             selected = self.included_items(session["data"])
-            rows = [[(("✅ " if value in selected else "") + value, f"wiz:{token}:included:{i}")]
+            rows = [[(("✅ " if value in selected else "") + included_label(value), f"wiz:{token}:included:{i}")]
                     for i, value in enumerate(INCLUDED_OPTIONS)]
         else:
             options = {"format": FORMATS,
                        "duration": [60, 90, 120], "capacity": [4, 8, 12, 16, 20, 24],
                        "price": [100, 150, 200]}.get(key, [])
-            rows = [[(str(value), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
+            rows = [[(format_label(str(value)), f"wiz:{token}:value:{i}")] for i, value in enumerate(options)]
         if key == "capacity" and is_training(session["data"]):
             rows = [[(str(v),f"wiz:{token}:value:{i}") for i,v in enumerate((1,2,3,4,6,8,12))]]
         if key in ("levels", "included") or key in session["data"]:
-            label = "Оставить ссылку" if key == "payment_url" else "Готово"
+            label = tr('Оставить ссылку') if key == "payment_url" else tr('Готово')
             rows.append([(label, f"wiz:{token}:done")])
-        skip_label = {"payment_url":"Без ссылки","coach":"Без тренера"}.get(key,"Пропустить")
+        skip_label = {"payment_url":tr('Без ссылки'),"coach":tr('Без тренера')}.get(key,tr('Пропустить'))
         rows.append([(skip_label, f"wiz:{token}:skip"),
-                     ("Назад", f"wiz:{token}:back")])
-        rows.append([("Сохранить и выйти", f"wiz:{token}:cancel")])
+                     (tr('Назад'), f"wiz:{token}:back")])
+        rows.append([(tr('Сохранить и выйти'), f"wiz:{token}:cancel")])
         if session["data"].get(key) is not None and key != "photo":
             value = session["data"][key]
             if key in ("start", "close_at") and value:
                 value = datetime.fromtimestamp(value, TZ).strftime("%d.%m.%Y %H:%M")
-            prompt += "\nСохранено: " + (f'<a href="{esc(value)}">проверить ссылку</a>'
+            prompt += tr('\nСохранено: ') + (trf('<a href="{0}">проверить ссылку</a>', format((esc(value)), ''))
                                            if key == "payment_url" else esc(value))
         self.persist_wizard(uid, session)
         count = len(FIELDS) if is_training(session["data"]) else len(FIELDS)-1
-        text = f"Шаг {index+1}/{count}\n{prompt}\nМожно ввести свой вариант сообщением."
+        text = trf('Шаг {0}/{1}\n{2}\nМожно ввести свой вариант сообщением.', format((index+1), ''), format((count), ''), format((prompt), ''))
         mid = session.get("prompt_mid")
         if mid:
             try:
@@ -1110,7 +1111,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.admin(uid)
         session = self.s.session(uid)
         if not session or session.get("kind") != "wizard" or session.get("token") != parts[1]:
-            raise RuleError("Эта кнопка устарела. Используйте последнее сообщение мастера.")
+            raise RuleError(tr('Эта кнопка устарела. Используйте последнее сообщение мастера.'))
         if session.get("wizard_version") != 2:
             self.wizard_prompt(uid, session)
             return
@@ -1124,10 +1125,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             session["index"] = max(0, session["index"] - 1)
         elif action in ("level", "included"):
             if action == "level" and session.get("level_catalog") != "v3":
-                raise RuleError("Список уровней обновлён. Откройте черновик в админке заново.")
+                raise RuleError(tr('Список уровней обновлён. Откройте черновик в админке заново.'))
             options = self.levels if action == "level" else INCLUDED_OPTIONS
             if key != ("levels" if action == "level" else "included"):
-                raise RuleError("Кнопка не относится к текущему шагу.")
+                raise RuleError(tr('Кнопка не относится к текущему шагу.'))
             value = options[int(parts[3])]
             selected = (list(session["data"].get("levels") or []) if action == "level"
                         else self.included_items(session["data"]))
@@ -1152,9 +1153,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 elif key == "included":
                     session["data"].setdefault("included", "")
                 elif key not in session["data"]:
-                    raise RuleError("Сначала введите значение или нажмите «Пропустить».")
+                    raise RuleError(tr('Сначала введите значение или нажмите «Пропустить».'))
             else:
-                raise RuleError("Неизвестная кнопка.")
+                raise RuleError(tr('Неизвестная кнопка.'))
             session["index"] += 1
         self.wizard_prompt(uid, session, preserve_token=action in ("level", "included"))
 
@@ -1165,39 +1166,38 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         prefix = f"rep:{token}"
         step = session["step"]
         if step == "date":
-            text = ("🔁 <b>Повторить турнир</b>\nВыберите дату по Дубаю или введите вручную. "
-                    "Игроки, очередь, оплаты и результаты не переносятся.")
+            text = (tr('🔁 <b>Повторить турнир</b>\nВыберите дату по Дубаю или введите вручную. Игроки, очередь, оплаты и результаты не переносятся.'))
             today = datetime.fromtimestamp(self.s.clock(), TZ).date()
             days = [today + timedelta(days=i) for i in range(14)]
-            short = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+            short = (tr('Пн'), tr('Вт'), tr('Ср'), tr('Чт'), tr('Пт'), tr('Сб'), tr('Вс'))
             buttons = [(f"{d:%d.%m} {short[d.weekday()]}", f"{prefix}:day:{d:%Y-%m-%d}") for d in days]
             rows = [buttons[i:i+3] for i in range(0, len(buttons), 3)]
-            rows.append([("Ввести вручную", f"{prefix}:manual")])
+            rows.append([(tr('Ввести вручную'), f"{prefix}:manual")])
         elif step == "manual":
-            text = "Введите дату и время начала по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ."
-            rows = [[("Назад к выбору даты", f"{prefix}:back")]]
+            text = tr('Введите дату и время начала по Дубаю: ДД.ММ.ГГГГ ЧЧ:ММ.')
+            rows = [[(tr('Назад к выбору даты'), f"{prefix}:back")]]
         elif step == "time":
             date = datetime.strptime(session["date"], "%Y-%m-%d")
             old_time = session["old_time"]
-            text = f"Дата: <b>{date:%d.%m.%Y}</b> · Дубай. Введите время начала (ЧЧ:ММ)."
+            text = trf('Дата: <b>{0}</b> · Дубай. Введите время начала (ЧЧ:ММ).', format((date), f'%d.%m.%Y'))
             rows = []
             old_dt = datetime.strptime(f"{date:%d.%m.%Y} {old_time}", "%d.%m.%Y %H:%M")
             if old_dt.replace(tzinfo=TZ).timestamp() > self.s.clock():
-                rows.append([(f"Как в исходном турнире: {old_time}", f"{prefix}:same_time")])
-            rows.append([("Назад к выбору даты", f"{prefix}:back")])
+                rows.append([(trf('Как в исходном турнире: {0}', format((old_time), '')), f"{prefix}:same_time")])
+            rows.append([(tr('Назад к выбору даты'), f"{prefix}:back")])
         else:
             data = session["data"]
-            card = {**data, "id": "новый", "status": "draft", "data": json.dumps(data)}
-            text = "<b>Предпросмотр · ещё не опубликовано</b>\n\n" + self.card_text(card, entries=[])
-            text += "\n\nИгроки, очередь, оплаты и результаты не перенесены."
+            card = {**data, "id": tr('новый'), "status": "draft", "data": json.dumps(data)}
+            text = tr('<b>Предпросмотр · ещё не опубликовано</b>\n\n') + self.card_text(card, entries=[])
+            text += tr('\n\nИгроки, очередь, оплаты и результаты не перенесены.')
             if data.get("photo"):
-                text += "\nФото будет взято из исходного турнира."
+                text += tr('\nФото будет взято из исходного турнира.')
             if session.get("cutoff_changed"):
-                text += "\nСтарый интервал закрытия уже прошёл для этой даты. Запись будет открыта до начала игры."
-            rows = [[("Опубликовать в группе", f"{prefix}:publish")],
-                    [("Сохранить черновик для правок", f"{prefix}:save")],
-                    [("Изменить дату / время", f"{prefix}:back")]]
-        rows.append([("Отмена", f"{prefix}:cancel")])
+                text += tr('\nСтарый интервал закрытия уже прошёл для этой даты. Запись будет открыта до начала игры.')
+            rows = [[(tr('Опубликовать в группе'), f"{prefix}:publish")],
+                    [(tr('Сохранить черновик для правок'), f"{prefix}:save")],
+                    [(tr('Изменить дату / время'), f"{prefix}:back")]]
+        rows.append([(tr('Отмена'), f"{prefix}:cancel")])
         self.s.session(uid, session)
         mid = session.get("prompt_mid")
         if mid:
@@ -1214,7 +1214,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
 
     def repeat_set_start(self, uid, session, text):
         if session["step"] not in ("date", "manual", "time"):
-            raise RuleError("Проверьте карточку или выберите «Изменить дату / время».")
+            raise RuleError(tr('Проверьте карточку или выберите «Изменить дату / время».'))
         if session["step"] == "time" and len(text) <= 5:
             date = datetime.strptime(session["date"], "%Y-%m-%d")
             text = f"{date:%d.%m.%Y} {text}"
@@ -1231,12 +1231,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         self.admin(uid)
         session = self.s.session(uid)
         if not session or session.get("kind") != "repeat" or session.get("token") != parts[1]:
-            raise RuleError("Эта кнопка устарела. Используйте последнюю карточку повтора.")
+            raise RuleError(tr('Эта кнопка устарела. Используйте последнюю карточку повтора.'))
         action = parts[2]
         step = session["step"]
         if action == "cancel":
             self.s.session(uid, clear=True)
-            self.send(uid, "Повтор отменён.")
+            self.send(uid, tr('Повтор отменён.'))
             return
         if action in ("publish", "save") and step == "preview":
             data = session["data"]
@@ -1245,7 +1245,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 return
             if action == "publish":
                 if data["close_at"] <= self.s.clock():
-                    raise RuleError("Время закрытия записи уже прошло. Выберите новую дату / время.")
+                    raise RuleError(tr('Время закрытия записи уже прошло. Выберите новую дату / время.'))
                 self.ensure_group_admin()
             eid = self.s.save_event(uid, data)
             # Polling serializes callbacks. Consume the preview before the next
@@ -1253,9 +1253,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.s.session(uid, clear=True)
             if action == "publish":
                 self.s.publish(uid, eid)
-                self.send(uid, f"Турнир №{eid} опубликован. Карточка отправляется в группу.")
+                self.send(uid, trf('Турнир №{0} опубликован. Карточка отправляется в группу.', format((eid), '')))
             else:
-                self.send(uid, f"Турнир №{eid} сохранён как черновик. В группу ничего не отправлено.")
+                self.send(uid, trf('Турнир №{0} сохранён как черновик. В группу ничего не отправлено.', format((eid), '')))
                 self.admin_event(uid, eid)
             return
         if action == "back" and step != "date":
@@ -1266,19 +1266,19 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             day = datetime.strptime(parts[3], "%Y-%m-%d").date()
             today = datetime.fromtimestamp(self.s.clock(), TZ).date()
             if not 0 <= (day - today).days < 14:
-                raise RuleError("Дата устарела. Введите новую дату вручную.")
+                raise RuleError(tr('Дата устарела. Введите новую дату вручную.'))
             session.update(step="time", date=parts[3])
         elif action == "same_time" and step == "time":
             self.repeat_set_start(uid, session, session["old_time"])
             return
         else:
-            raise RuleError("Кнопка не относится к текущему шагу.")
+            raise RuleError(tr('Кнопка не относится к текущему шагу.'))
         self.repeat_prompt(uid, session)
 
     def ensure_group_admin(self):
         member = self.api.call("getChatMember", chat_id=self.group_id(), user_id=self.bot_id)
         if member["status"] not in ("administrator", "creator"):
-            raise RuleError("Дайте боту права администратора в подключённой группе.")
+            raise RuleError(tr('Дайте боту права администратора в подключённой группе.'))
 
     def parse_field(self, key, message, data):
         text = message.get("text", "").strip()
@@ -1289,32 +1289,32 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 return message["photo"][-1]["file_id"]
             if text == "-":
                 return None
-            raise RuleError("Пришлите фото как изображение или «-».")
+            raise RuleError(tr('Пришлите фото как изображение или «-».'))
         if key in ("start", "close_at"):
             if key == "close_at" and text == "-":
                 return data.get("start")
             try:
                 dt = datetime.strptime(text, "%d.%m.%Y %H:%M").replace(tzinfo=TZ)
             except ValueError:
-                raise RuleError("Формат даты: 20.11.2026 19:00") from None
+                raise RuleError(tr('Формат даты: 20.11.2026 19:00')) from None
             if dt.timestamp() <= self.s.clock():
-                raise RuleError("Укажите дату и время в будущем.")
+                raise RuleError(tr('Укажите дату и время в будущем.'))
             if key == "close_at" and data.get("start") and dt.timestamp() > data["start"]:
-                raise RuleError("Закрытие записи не позже начала игры.")
+                raise RuleError(tr('Закрытие записи не позже начала игры.'))
             return dt.timestamp()
         if key in ("duration", "capacity"):
             try:
                 value = int(text)
             except ValueError:
-                raise RuleError("Введите целое число.") from None
+                raise RuleError(tr('Введите целое число.')) from None
             if key == "capacity":
                 if is_training(data):
                     if not 1 <= value <= 24:
-                        raise RuleError("Вместимость тренировки: от 1 до 24.")
+                        raise RuleError(tr('Вместимость тренировки: от 1 до 24.'))
                 elif value not in (4, 8, 12, 16, 20, 24):
-                    raise RuleError("Вместимость: 4, 8, 12, 16, 20 или 24.")
+                    raise RuleError(tr('Вместимость: 4, 8, 12, 16, 20 или 24.'))
             if key == "duration" and not 15 <= value <= 1440:
-                raise RuleError("Продолжительность: 15–1440 минут.")
+                raise RuleError(tr('Продолжительность: 15–1440 минут.'))
             return value
         if key == "price":
             try:
@@ -1323,12 +1323,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     raise InvalidOperation
                 return int(value * 100)
             except (InvalidOperation, ValueError):
-                raise RuleError("Введите сумму от 0 до 1000000, максимум два знака после точки.") from None
+                raise RuleError(tr('Введите сумму от 0 до 1000000, максимум два знака после точки.')) from None
         if key == "coach":
             if text=="-":
                 return ""
             if not 1 <= len(text) <= 80:
-                raise RuleError("Введите имя тренера (до 80 символов) или «-».")
+                raise RuleError(tr('Введите имя тренера (до 80 символов) или «-».'))
             return " ".join(text.split())
         if key == "payment_url":
             return "" if text == "-" else validate_payment_url(text)
@@ -1337,16 +1337,16 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return f"https://maps.google.com/?q={loc['latitude']},{loc['longitude']}"
         if key == "location":
             if not text.startswith("https://") or len(text) > 250 or any(x.isspace() for x in text):
-                raise RuleError("Нужна https-ссылка без пробелов или pin локации.")
+                raise RuleError(tr('Нужна https-ссылка без пробелов или pin локации.'))
         elif key == "levels":
             if text == "-":
                 return []
             levels = [s.strip().replace("−", "-") for s in text.split(",")]
             if not levels or any(s not in self.levels for s in levels):
-                raise RuleError("Выберите уровни из указанного перечня.")
+                raise RuleError(tr('Выберите уровни из указанного перечня.'))
             return list(dict.fromkeys(levels))
         elif not 1 <= len(text) <= (250 if key == "included" else 120):
-            raise RuleError("Поле пустое или слишком длинное.")
+            raise RuleError(tr('Поле пустое или слишком длинное.'))
         return text
 
     def save_wizard(self, uid, session):
@@ -1354,13 +1354,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         eid = self.s.save_event(uid, session["data"], session.get("eid"))
         self.s.setting(f"draft_field:{eid}", FIELDS[0][0])
         self.s.session(uid, clear=True)
-        self.send(uid, f"Турнир №{eid} сохранён. Проверьте предпросмотр перед публикацией.")
+        self.send(uid, trf('Турнир №{0} сохранён. Проверьте предпросмотр перед публикацией.', format((eid), '')))
         self.admin_event(uid, eid)
 
+    @russian
     def registration_post(self, chat, allow_create=True):
-        keyboard = {"inline_keyboard": [[{"text": "Открыть бота", "url": f"https://t.me/{self.username}?start=menu"}],
-                                         [{"text": "Выбрать уровень игры", "url": f"https://t.me/{self.username}?start=register"}],
-                                         [{"text": "Мой Рейтинг 🏆", "callback_data": "ranking:all:0"}]]}
+        keyboard = {"inline_keyboard": [[{"text": tr('Открыть бота'), "url": f"https://t.me/{self.username}?start=menu"}],
+                                         [{"text": tr('Выбрать уровень игры'), "url": f"https://t.me/{self.username}?start=register"}],
+                                         [{"text": tr('Мой Рейтинг 🏆'), "callback_data": "ranking:all:0"}]]}
         key = f"registration_post:{chat}"
         pending = f"registration_pin_pending:{chat}"
         mid = self.s.get_setting(key)
@@ -1373,10 +1374,11 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     and "Выберите свой уровень игры" in body):
                 mid = message.get("message_id")
         text = ("🎾 <b>PADEL ESCAPE</b>\nВыберите свой уровень игры один раз в личном чате. "
-                "Там же находятся турниры, ваши записи и профиль.\\n"
-                "Хотите сыграть сегодня или завтра? Откройте бота и нажмите «Хочу сыграть».\\n"
+                "Там же находятся турниры, ваши записи и профиль.\n"
+                "Хотите сыграть сегодня или завтра? Откройте бота и нажмите «Хочу сыграть».\n"
                 "Запись на конкретный турнир — кнопками под его карточкой. "
-                "Ответ на нажатие виден только вам.")
+                "Ответ на нажатие виден только вам.\n\n"
+                "English: open the bot and send /eng.")
         if mid:
             try:
                 self.edit("editMessageText", chat_id=chat, message_id=mid, text=text,
@@ -1423,27 +1425,31 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         cmd, _, destination = (text.split()[0] if text else "").partition("@")
         if cmd.startswith("/") and destination and destination.casefold() != self.username.casefold():
             return
+        if private and cmd in ("/eng", "/ru"):
+            self.select_language(uid, "en" if cmd == "/eng" else "ru")
+            return
         if cmd == "/id" and private:
-            self.send(chat, f"Ваш Telegram ID: <code>{uid}</code>\nID чата: <code>{chat}</code>")
+            self.send(chat, trf('Ваш Telegram ID: <code>{0}</code>\nID чата: <code>{1}</code>', format((uid), ''), format((chat), '')))
             return
         if cmd == "/rating":
             if not private and int(self.s.get_setting("group_id", self.group) or 0) != chat:
-                raise RuleError("Рейтинг доступен в подключённой группе или личном чате бота.")
+                raise RuleError(tr('Рейтинг доступен в подключённой группе или личном чате бота.'))
             if private:
                 self.ranking(uid)
             elif self.s.user(uid).get("private_started"):
-                self.ranking(uid)
+                with using_language(self.s.chat_language(uid)):
+                    self.ranking(uid)
             return
         if not private:
             if cmd == "/bind":
                 if uid != self.owner:
-                    raise RuleError("Привязать группу может только владелец.")
+                    raise RuleError(tr('Привязать группу может только владелец.'))
                 old = self.s.get_setting("group_id", self.group)
                 if old and int(old) != chat:
                     with self.s.db() as c:
                         exists = c.execute("SELECT 1 FROM events WHERE photo_msg IS NOT NULL OR roster_msg IS NOT NULL LIMIT 1").fetchone()
                     if exists:
-                        raise RuleError("Уже есть опубликованные карточки в другой группе. Перенос требует отдельной настройки.")
+                        raise RuleError(tr('Уже есть опубликованные карточки в другой группе. Перенос требует отдельной настройки.'))
                 self.s.setting("group_id", chat)
                 try:
                     configure_group_commands(self.api, chat)
@@ -1457,15 +1463,35 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.registration_post(chat)
             elif cmd == "/tournaments" and int(self.s.get_setting("group_id", self.group) or 0) == chat:
                 if self.s.user(uid).get("private_started"):
-                    self.event_list(uid, "events")
+                    with using_language(self.s.chat_language(uid)):
+                        self.event_list(uid, "events")
             return
         if cmd == "/cancel":
             self.pause_wizard(uid)
             self.menu(uid)
             return
         if cmd == "/start":
-            self.pause_wizard(uid)
             args = text.split(maxsplit=1)
+            if len(args) == 2 and re.fullmatch(r"en_[1-9][0-9]{0,17}", args[1]):
+                with using_language("en"):
+                    try:
+                        eid = int(args[1][3:])
+                        event = self.s.event(eid)
+                        if event["status"] not in ("published", "closed", "completed"):
+                            raise RuleError("Tournament is no longer available.")
+                        if uid != self.owner:
+                            member = self.api.call("getChatMember", chat_id=self.group_id(), user_id=uid)
+                            if member.get("status") not in ("creator", "administrator", "member") and not (
+                                    member.get("status") == "restricted" and member.get("is_member")):
+                                self.send(uid, "This card is only available to members of the tournament group.")
+                                return
+                        self.show_event(uid, eid)
+                    except RuleError:
+                        self.send(uid, "This tournament is no longer available.")
+                    except APIError:
+                        self.send(uid, "I couldn't open this tournament. Try the button again in a moment.")
+                return
+            self.pause_wizard(uid)
             pending = None
             if len(args) == 2 and args[1].startswith("e"):
                 try:
@@ -1498,7 +1524,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.event_list(uid, "events" if cmd == "/tournaments" else "mine")
             return
         if cmd == "/help":
-            self.send(uid, "/start — меню\n/admin — админка\n/id — ваш ID\n/cancel — выйти из текущего ввода")
+            self.send(uid, tr('/start — меню\n/admin — админка\n/id — ваш ID\n/cancel — выйти из текущего ввода'))
             return
         session = self.s.session(uid)
         if not session:
@@ -1513,17 +1539,17 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         if kind == "nickname":
             if not text:
-                raise RuleError("Пришлите никнейм текстом.")
+                raise RuleError(tr('Пришлите никнейм текстом.'))
             self.s.set_nickname(uid, text)
             self.s.session(uid, clear=True)
-            self.send(uid, "Никнейм сохранён.")
+            self.send(uid, tr('Никнейм сохранён.'))
             self.profile(uid)
             return
         self.admin(uid)
         if kind == "users_search":
             key = self.player_search_key(text)
             if not 2 <= len(key) <= 80 or text.startswith("/") or len(text) > 100:
-                raise RuleError("Введите хотя бы два символа имени, никнейма или @username.")
+                raise RuleError(tr('Введите хотя бы два символа имени, никнейма или @username.'))
             self.users_page(uid, 0, search={**session, "query":text, "token":secrets.token_hex(4)})
         elif kind == "signup_guest":
             eid = session["eid"]
@@ -1536,10 +1562,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                         raise ValueError
                     number = float(rating.strip().replace(",", "."))
                 except ValueError:
-                    raise RuleError("Введите имя и рейтинг через |. Например: Анна | 3.50.") from None
+                    raise RuleError(tr('Введите имя и рейтинг через |. Например: Анна | 3.50.')) from None
             self.s.signup_guest(uid, eid, name, number)
             self.s.session(uid, clear=True)
-            self.send(uid, "Гость добавлен и занимает одно место в турнире.")
+            self.send(uid, tr('Гость добавлен и занимает одно место в турнире.'))
             self.admin_event(uid, eid)
         elif kind == "court_template":
             self.court_message(uid, session, m)
@@ -1556,11 +1582,11 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     nums = [int(v) for v in line.split()]
                     slots = 1 if mode == "points" else 4
                     if len(nums) != (2 if mode == "points" else 6) or not all(1 <= n <= len(participants) for n in nums[:slots]):
-                        raise ValueError("Проверьте формат строки и номера игроков.")
+                        raise ValueError(tr('Проверьте формат строки и номера игроков.'))
                     rows.append([participants[n-1] for n in nums[:slots]] + nums[slots:])
                 computed = validate_scores(mode, rows, participants)
             except ValueError as exc:
-                raise RuleError("Не удалось прочитать счёт: " + str(exc)) from None
+                raise RuleError(tr('Не удалось прочитать счёт: ') + str(exc)) from None
             session["scoring"] = {"mode":mode, "rows":rows}
             session.pop("score_input")
             if computed is not None:
@@ -1571,7 +1597,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             try:
                 place = int(text)
             except ValueError:
-                raise RuleError("Введите место числом или выберите кнопку.") from None
+                raise RuleError(tr('Введите место числом или выберите кнопку.')) from None
             self.record_place(uid, session, place)
         elif kind == "wizard":
             if session.get("wizard_version") != 2:
@@ -1596,48 +1622,47 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif kind == "psearch":
             target = self.s.player_by_ref(text)
             if target is None:
-                raise RuleError("Код игрока не найден. Проверьте код из личного профиля.")
+                raise RuleError(tr('Код игрока не найден. Проверьте код из личного профиля.'))
             self.s.session(uid, clear=True)
             self.person(uid, target)
         elif kind == "tsearch":
             ref = text.strip().upper()
             if not ref.startswith("T-") or not ref[2:].isascii() or not ref[2:].isdigit() or len(ref) > 14:
-                raise RuleError("Введите код турнира, например T-00042.")
+                raise RuleError(tr('Введите код турнира, например T-00042.'))
             self.admin_event(uid, int(ref[2:]))
             self.s.session(uid, clear=True)
         elif kind == "add":
             target = self.s.player_by_ref(text)
             if target is None:
-                raise RuleError("Код игрока не найден. Игрок может скопировать код из «Мой рейтинг» в личном чате.")
+                raise RuleError(tr('Код игрока не найден. Игрок может скопировать код из «Мой рейтинг» в личном чате.'))
             eid, outgoing = session["eid"], session.get("outgoing")
             expected = self.s.roster_preview(eid, target, outgoing)
             token = secrets.token_hex(5)
             e = self.s.event(eid)
-            action = f"Заменить {player(self.s.user(outgoing))} на {player(self.s.user(target))}" if outgoing is not None else f"Добавить {player(self.s.user(target))}"
-            when = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m.%Y %H:%M") if e.get("start") else "Без даты"
+            action = trf('Заменить {0} на {1}', format((player(self.s.user(outgoing))), ''), format((player(self.s.user(target))), '')) if outgoing is not None else trf('Добавить {0}', format((player(self.s.user(target))), ''))
+            when = datetime.fromtimestamp(e["start"], TZ).strftime("%d.%m.%Y %H:%M") if e.get("start") else tr('Без даты')
             self.s.session(uid, {"kind":"roster_review","eid":eid,"target":target,"outgoing":outgoing,"expected":expected,"token":token})
-            self.send(uid, f"<b>Проверьте действие</b>\nT-{eid:05d} · {when} · {esc(e['court'])}\n{action}.\n"
-                           "Оплата остаётся за исходным игроком. Итоги и рейтинг не меняются.",
-                      kb([[("Подтвердить", f"ryes:{token}"), ("Отмена", "discard")]]))
+            self.send(uid, trf('<b>Проверьте действие</b>\nT-{0} · {1} · {2}\n{3}.\nОплата остаётся за исходным игроком. Итоги и рейтинг не меняются.', format((eid), f'05d'), format((when), ''), format((esc(e['court'])), ''), format((action), '')),
+                      kb([[(tr('Подтвердить'), f"ryes:{token}"), (tr('Отмена'), "discard")]]))
         elif kind == "offer_minutes":
             try:
                 minutes = int(text)
             except ValueError:
-                raise RuleError("Введите число минут.") from None
+                raise RuleError(tr('Введите число минут.')) from None
             if not 1 <= minutes <= 1440:
-                raise RuleError("От 1 до 1440 минут.")
+                raise RuleError(tr('От 1 до 1440 минут.'))
             self.s.setting("offer_minutes", minutes)
             self.s.session(uid, clear=True)
-            self.send(uid, "Срок новых предложений обновлён.")
+            self.send(uid, tr('Срок новых предложений обновлён.'))
         elif kind == "broadcast":
             if not 1 <= len(text) <= 3000:
-                raise RuleError("Рассылка: текст до 3000 символов.")
+                raise RuleError(tr('Рассылка: текст до 3000 символов.'))
             session.update(kind="broadcast_confirm", text=text)
             self.s.session(uid, session)
-            self.send(uid, "<b>Предпросмотр рассылки</b>\n" + esc(text),
-                      kb([[("Отправить", "broadcast_confirm"), ("Отмена", "discard")]]))
+            self.send(uid, tr('<b>Предпросмотр рассылки</b>\n') + esc(text),
+                      kb([[(tr('Отправить'), "broadcast_confirm"), (tr('Отмена'), "discard")]]))
         else:
-            self.send(uid, "Используйте кнопки подтверждения или /cancel.")
+            self.send(uid, tr('Используйте кнопки подтверждения или /cancel.'))
 
     def choice(self, uid, eid, action, confirmed=False):
         u = self.s.user(uid)
@@ -1646,19 +1671,19 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             return
         old = self.s.entry(eid, uid)
         if old and old["status"] == "confirmed" and action in ("no", "queue") and not confirmed:
-            self.send(uid, "Освободить ваше подтверждённое место?",
-                      kb([[("Да", f"confirm_choice:{eid}:{action}"), ("Оставить место", "menu")]]))
+            self.send(uid, tr('Освободить ваше подтверждённое место?'),
+                      kb([[(tr('Да'), f"confirm_choice:{eid}:{action}"), (tr('Оставить место'), "menu")]]))
             return
         if old and old["status"] == "offered" and action == "go":
-            self.send(uid, "У вас зарезервировано место. Подтвердите участие:",
-                      kb([[("Подтвердить", f"accept:{eid}:{old['offer_version']}"),
-                           ("Отказаться", f"reject:{eid}:{old['offer_version']}")]]))
+            self.send(uid, tr('У вас зарезервировано место. Подтвердите участие:'),
+                      kb([[(tr('Подтвердить'), f"accept:{eid}:{old['offer_version']}"),
+                           (tr('Отказаться'), f"reject:{eid}:{old['offer_version']}")]]))
             return
         status = self.s.join(eid, uid, action)
         event = self.s.event(eid)
         when = datetime.fromtimestamp(event["start"], TZ).strftime("%d.%m %H:%M") if event.get("start") else ""
-        self.send(uid, f"{esc(event.get('court') or 'Турнир')}{' · ' + when if when else ''}: <b>{LABELS[status]}</b>.",
-                  kb([[("Открыть турнир", f"event:{eid}"), ("Меню", "menu")]]))
+        self.send(uid, f"{esc(event.get('court') or tr('Турнир'))}{' · ' + when if when else ''}: <b>{tr(LABELS[status])}</b>.",
+                  kb([[(tr('Открыть турнир'), f"event:{eid}"), (tr('Меню'), "menu")]]))
 
     def group_answer(self, q, text, alert=False):
         self.api.call("answerCallbackQuery", callback_query_id=q["id"],
@@ -1677,29 +1702,35 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.group_open_private(q, parameter)
             return
         try:
+            with using_language(self.s.chat_language(uid)):
+                self._group_private_response(uid, eid, action)
             if action == "list":
-                text, keyboard = self.roster_text(eid)
-                self.send(uid, text, keyboard)
-                notice = "Список игроков отправлен вам в личный чат бота."
+                notice = tr('Список игроков отправлен вам в личный чат бота.')
             elif action == "event":
-                self.show_event(uid, eid)
-                notice = "Подробности турнира отправлены вам в личный чат бота."
+                notice = tr('Подробности турнира отправлены вам в личный чат бота.')
             else:
-                self.choice(uid, eid, action)
-                notice = "Подтвердите действие в личном чате бота. Место пока сохраняется."
+                notice = tr('Подтвердите действие в личном чате бота. Место пока сохраняется.')
         except APIError as exc:
             if exc.code in (400, 403):
-                # The bot may have been blocked since registration. No consent action happened.
                 self.group_open_private(q, parameter)
                 return
             raise
         self.group_answer(q, notice)
 
+    def _group_private_response(self, uid, eid, action):
+        if action == "list":
+            text, keyboard = self.roster_text(eid)
+            self.send(uid, text, keyboard)
+        elif action == "event":
+            self.show_event(uid, eid)
+        else:
+            self.choice(uid, eid, action)
+
     def group_callback(self, q, parts):
         uid = q["from"]["id"]
         chat = q.get("message", {}).get("chat", {}).get("id")
         if not chat or int(self.s.get_setting("group_id", self.group) or 0) != chat:
-            raise RuleError("Эта кнопка доступна только в подключённой группе.")
+            raise RuleError(tr('Эта кнопка доступна только в подключённой группе.'))
         action = parts[0]
         if action in ("ranking", "profile"):
             profile = self.s.user(uid)
@@ -1707,20 +1738,20 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.group_open_private(q, "register")
                 return
             rating = self.s.rating_profile(uid)
-            lines = [f"Мой Рейтинг 🏆: {rating['rating']:.3f} · {rating.get('level') or '—'}"]
+            lines = [trf('Мой Рейтинг 🏆: {0} · {1}', format((rating['rating']), f'.3f'), format((rating.get('level') or '—'), ''))]
             if rating["rank"] is not None:
-                lines.append(f"Место в группе: {rating['rank']}")
-            lines.append(f"Сыграно турниров: {self.s.tournaments_played(uid)}")
+                lines.append(trf('Место в группе: {0}', format((rating['rank']), '')))
+            lines.append(trf('Сыграно турниров: {0}', format((self.s.tournaments_played(uid)), '')))
             self.group_answer(q, "\n".join(lines), alert=True)
             return
         if action not in ("go", "no", "queue", "list", "event"):
-            raise RuleError("Откройте личный чат бота.")
+            raise RuleError(tr('Откройте личный чат бота.'))
         eid = int(parts[1])
         event = self.s.event(eid)
         if event["status"] in ("draft", "trash"):
-            raise RuleError("Турнир ещё не опубликован.")
+            raise RuleError(tr('Турнир ещё не опубликован.'))
         if action in ("go", "no", "queue") and event["status"] in ("cancelled", "completed"):
-            raise RuleError("Запись на этот турнир недоступна.")
+            raise RuleError(tr('Запись на этот турнир недоступна.'))
         profile = self.s.user(uid)
         if not profile or not profile.get("level") or not profile.get("private_started"):
             self.group_private_action(q, eid, action)
@@ -1732,10 +1763,10 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.group_private_action(q, eid, action)
             return
         status = self.s.join(eid, uid, action, protect_confirmed=True)
-        messages = {"confirmed": "✅ Вы записаны на турнир.",
-                    "ready": "Основной состав заполнен. Вы в листе ожидания.",
-                    "unsure": "Вы отметили «Думаю». Место не зарезервировано.",
-                    "declined": "Вы отметили «Не иду»."}
+        messages = {"confirmed": tr('✅ Вы записаны на турнир.'),
+                    "ready": tr('Основной состав заполнен. Вы в листе ожидания.'),
+                    "unsure": tr('Вы отметили «Думаю». Место не зарезервировано.'),
+                    "declined": tr('Вы отметили «Не иду».')}
         self.group_answer(q, messages[status])
 
     def callback(self, q):
@@ -1764,7 +1795,9 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.ranking(uid, parts[1], int(parts[2]))
             return
         self.api.call("answerCallbackQuery", callback_query_id=q["id"])
-        if action == "wiz":
+        if action == "lang" and len(parts) == 2:
+            self.select_language(uid, parts[1])
+        elif action == "wiz":
             self.wizard_callback(uid, parts)
         elif action == "rep":
             self.repeat_callback(uid, parts)
@@ -1776,7 +1809,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             if parts[1] in ("admin_events", "drafts", "trash", "copy_events", "completed_events"):
                 self.admin(uid)
             elif parts[1] not in ("events", "mine", "waiting"):
-                raise RuleError("Неизвестный раздел.")
+                raise RuleError(tr('Неизвестный раздел.'))
             self.event_list(uid, parts[1], int(parts[2]))
         elif action == "history":
             self.personal_history(uid, int(parts[1]))
@@ -1788,16 +1821,15 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.pause_wizard(uid)
             self.s.session(uid, {"kind": "nickname"})
             name = esc((u["nickname"] or u["display"]).replace("@", "＠"))
-            self.send(uid, f"Сейчас отображается: <b>{name}</b>\n"
-                      "Пришлите имя или ник до 30 символов. Он будет виден в составе турнира и рейтинге.",
-                      kb(([[("Убрать никнейм", "nickname_clear")]] if u["nickname"] else [])
-                         + [[("Назад", "nickname_cancel")]]))
+            self.send(uid, trf('Сейчас отображается: <b>{0}</b>\nПришлите имя или ник до 30 символов. Он будет виден в составе турнира и рейтинге.', format((name), '')),
+                      kb(([[(tr('Убрать никнейм'), "nickname_clear")]] if u["nickname"] else [])
+                         + [[(tr('Назад'), "nickname_cancel")]]))
         elif action in ("nickname_clear", "nickname_cancel"):
             if (self.s.session(uid) or {}).get("kind") != "nickname":
-                raise RuleError("Откройте «Никнейм» заново.")
+                raise RuleError(tr('Откройте «Никнейм» заново.'))
             if action == "nickname_clear":
                 self.s.set_nickname(uid, "")
-                self.send(uid, "Никнейм убран. Снова показываю имя из Telegram.")
+                self.send(uid, tr('Никнейм убран. Снова показываю имя из Telegram.'))
             self.s.session(uid, clear=True)
             self.profile(uid)
         elif action == "profile":
@@ -1805,22 +1837,22 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif action == "skip_name":
             s = self.s.session(uid)
             if not s or s["kind"] != "register" or s["step"] != "name":
-                raise RuleError("Кнопка устарела. Откройте /start.")
+                raise RuleError(tr('Кнопка устарела. Откройте /start.'))
             s.update(step="level", name="")
             self.s.session(uid, s)
             self.level_prompt(uid)
         elif action == "level":
-            raise RuleError("Список уровней обновлён. Откройте /start и выберите уровень заново.")
+            raise RuleError(tr('Список уровней обновлён. Откройте /start и выберите уровень заново.'))
         elif action == "level_v2":
             s = self.s.session(uid)
             if not s or s["kind"] != "register" or s["step"] != "level":
-                raise RuleError("Анкета уже заполнена или кнопка устарела.")
+                raise RuleError(tr('Анкета уже заполнена или кнопка устарела.'))
             level = parts[1]
             if level not in LEVEL_START_RATINGS:
-                raise RuleError("Выберите актуальный уровень.")
+                raise RuleError(tr('Выберите актуальный уровень.'))
             self.s.register(uid, "", level)
             self.s.session(uid, clear=True)
-            self.send(uid, "Профиль сохранён. Повторная регистрация не потребуется.")
+            self.send(uid, tr('Профиль сохранён. Повторная регистрация не потребуется.'))
             self.menu(uid)
             if s.get("pending"):
                 if s["pending"][0] == "view":
@@ -1833,13 +1865,13 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.choice(uid, int(parts[1]), parts[2], True)
         elif action in ("accept", "reject"):
             self.s.answer_offer(int(parts[1]), uid, int(parts[2]), action == "accept")
-            self.send(uid, "Участие подтверждено!" if action == "accept" else "Вы отказались от места.")
+            self.send(uid, tr('Участие подтверждено!') if action == "accept" else tr('Вы отказались от места.'))
         elif action == "event":
             self.show_event(uid, int(parts[1]))
         elif action == "list":
             eid = int(parts[1])
             if self.s.event(eid)["status"] == "draft" and uid not in self.admins:
-                raise RuleError("Турнир ещё не опубликован.")
+                raise RuleError(tr('Турнир ещё не опубликован.'))
             text, keyboard = self.roster_text(eid, int(parts[2]))
             if q["message"].get("photo"):
                 self.send(uid, text, keyboard)
@@ -1872,20 +1904,20 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             eid = int(p[1])
             self.pause_wizard(uid)
             self.s.session(uid, {"kind":"signup_guest", "eid":eid})
-            prompt = ("Введите только имя гостя. Для тренировки рейтинг не нужен. "
+            prompt = (tr('Введите только имя гостя. Для тренировки рейтинг не нужен. ')
                       if is_training(self.s.event(eid)) else
-                      "Введите имя и рейтинг гостя: <code>Анна | 3.50</code> (рейтинг от 0 до 7). ")
-            self.send(uid, prompt + "Гость занимает место, но не получает личный профиль или сообщения. /cancel — отмена.")
+                      tr('Введите имя и рейтинг гостя: <code>Анна | 3.50</code> (рейтинг от 0 до 7). '))
+            self.send(uid, prompt + tr('Гость занимает место, но не получает личный профиль или сообщения. /cancel — отмена.'))
         elif a == "signup_guests":
             eid = int(p[1])
             guests = self.s.signup_guests(eid)
-            rows = [[(f"Убрать: {g['name'][:38]}", f"signup_guest_confirm:{eid}:{g['id']}")] for g in guests]
-            rows.append([("К турниру", f"ae:{eid}")])
-            self.send(uid, f"Гости без регистрации: {len(guests)}", kb(rows))
+            rows = [[(trf('Убрать: {0}', format((g['name'][:38]), '')), f"signup_guest_confirm:{eid}:{g['id']}")] for g in guests]
+            rows.append([(tr('К турниру'), f"ae:{eid}")])
+            self.send(uid, trf('Гости без регистрации: {0}', format((len(guests)), '')), kb(rows))
         elif a == "signup_guest_confirm":
             eid, gid = int(p[1]), int(p[2])
-            self.send(uid, "Убрать гостя из состава и освободить место?",
-                      kb([[("Убрать гостя", f"signup_guest_remove:{eid}:{gid}"), ("Назад", f"signup_guests:{eid}")]]))
+            self.send(uid, tr('Убрать гостя из состава и освободить место?'),
+                      kb([[(tr('Убрать гостя'), f"signup_guest_remove:{eid}:{gid}"), (tr('Назад'), f"signup_guests:{eid}")]]))
         elif a == "signup_guest_remove":
             self.s.remove_signup_guest(uid, int(p[1]), int(p[2]))
             self.admin_event(uid, int(p[1]))
@@ -1897,7 +1929,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.pause_wizard(uid)
             e = self.s.event(int(p[1]))
             if e["status"] not in ("draft", "published", "closed"):
-                raise RuleError("Восстановите черновик или создайте копию турнира.")
+                raise RuleError(tr('Восстановите черновик или создайте копию турнира.'))
             index = 0
             if e["status"] == "draft":
                 field = self.s.get_setting(f"draft_field:{e['id']}")
@@ -1911,18 +1943,18 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             eid = int(p[1])
             self.ensure_group_admin()
             self.s.publish(uid, eid)
-            self.send(uid, "Турнир опубликован. Карточка отправляется в группу.")
+            self.send(uid, tr('Турнир опубликован. Карточка отправляется в группу.'))
         elif a == "finish_training":
             eid=int(p[1])
             if not is_training(self.s.event(eid)):
-                raise RuleError("Это не тренировка.")
-            self.send(uid,"Завершить тренировку? Рейтинг игроков не изменится.",
-                      kb([[("Завершить без рейтинга",f"finish_training_yes:{eid}"),
-                           ("Назад",f"ae:{eid}")]]))
+                raise RuleError(tr('Это не тренировка.'))
+            self.send(uid,tr('Завершить тренировку? Рейтинг игроков не изменится.'),
+                      kb([[(tr('Завершить без рейтинга'),f"finish_training_yes:{eid}"),
+                           (tr('Назад'),f"ae:{eid}")]]))
         elif a == "finish_training_yes":
             eid=int(p[1])
             if not is_training(self.s.event(eid)):
-                raise RuleError("Это не тренировка.")
+                raise RuleError(tr('Это не тренировка.'))
             self.s.change_status(uid,eid,"completed")
             self.admin_event(uid,eid)
         elif a == "complete":
@@ -1930,23 +1962,20 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a == "results_scores":
             session = self.results_session(uid, p[1])
             if session["previous"] and not self.s.get_setting(f"event_scoring:{session['eid']}"):
-                raise RuleError("Для старых результатов сохраняется прежняя формула.")
+                raise RuleError(tr('Для старых результатов сохраняется прежняя формула.'))
             mode = p[2]
             if mode not in ("points", "rounds"):
-                raise RuleError("Неизвестный режим.")
+                raise RuleError(tr('Неизвестный режим.'))
             session["score_input"] = mode
             self.s.session(uid, session)
             names = {r["user_id"]: r["display"] for r in self.s.entries(session["eid"])}
-            roster = "\n".join(f"{i}. {esc(names.get(player, 'Игрок')[:55])}" for i, player in enumerate(session["participants"], 1))
+            roster = "\n".join(f"{i}. {esc(names.get(player, tr('Игрок'))[:55])}" for i, player in enumerate(session["participants"], 1))
             if mode == "points":
-                instructions = ("Только если все сыграли одинаковое число игр без компенсации за пропуски. Иначе введите реальные раунды или только места. Пришлите одним сообщением, "
-                                "по одной строке на игрока: номер очки. Пример: 1 90. Равные очки дают общее место.")
+                instructions = (tr('Только если все сыграли одинаковое число игр без компенсации за пропуски. Иначе введите реальные раунды или только места. Пришлите одним сообщением, по одной строке на игрока: номер очки. Пример: 1 90. Равные очки дают общее место.'))
             else:
-                instructions = ("Пришлите фактические пары и счёт, по одному раунду на строку: "
-                                "игрок1 игрок2 игрок3 игрок4 очки1 очки2. Пример: 1 2 3 4 11 8. "
-                                "Каждый игрок должен встретиться хотя бы в одном раунде. Итоговые места вводятся отдельно.")
+                instructions = (tr('Пришлите фактические пары и счёт, по одному раунду на строку: игрок1 игрок2 игрок3 игрок4 очки1 очки2. Пример: 1 2 3 4 11 8. Каждый игрок должен встретиться хотя бы в одном раунде. Итоговые места вводятся отдельно.'))
             self.send(uid, instructions + "\n\n" + roster,
-                      kb([[("Отменить ввод итогов", f"results_cancel:{session['token']}")]]))
+                      kb([[(tr('Отменить ввод итогов'), f"results_cancel:{session['token']}")]]))
         elif a in ("placing", "results_save", "results_back", "results_cancel"):
             session = self.results_session(uid, p[1])
             if a == "placing":
@@ -1959,16 +1988,16 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.admin_event(uid, session["eid"])
             else:
                 if session.get("score_input") or session["index"] != len(session["participants"]):
-                    raise RuleError("Сначала укажите места всех участников.")
+                    raise RuleError(tr('Сначала укажите места всех участников.'))
                 self.s.save_results(uid, session["eid"], {int(k):v for k,v in session["places"].items()},
                                     session["participants"], {int(k):v for k,v in session["previous"].items()}, session.get("scoring"), session.get("previous_scoring", ...))
                 self.s.session(uid, clear=True)
-                self.send(uid, "Результаты сохранены. Турнир завершён, счётчики и рейтинг пересчитаны.")
+                self.send(uid, tr('Результаты сохранены. Турнир завершён, счётчики и рейтинг пересчитаны.'))
                 self.admin_event(uid, session["eid"])
         elif a in ("close", "cancel_event"):
             eid = int(p[1])
-            self.send(uid, "Подтвердить изменение статуса турнира?",
-                      kb([[("Подтвердить", f"status_yes:{eid}:{a}"), ("Отмена", "admin")]]))
+            self.send(uid, tr('Подтвердить изменение статуса турнира?'),
+                      kb([[(tr('Подтвердить'), f"status_yes:{eid}:{a}"), (tr('Отмена'), "admin")]]))
         elif a == "status_yes":
             if p[2] == "complete":
                 self.start_results(uid, int(p[1]))
@@ -1979,13 +2008,13 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a == "repeat":
             source = self.s.event(int(p[1]))
             if source["status"] not in ("published", "closed", "completed", "cancelled") or not source["start"]:
-                raise RuleError("Этот турнир нельзя повторить. Для черновика используйте «Копировать турнир».")
+                raise RuleError(tr('Этот турнир нельзя повторить. Для черновика используйте «Копировать турнир».'))
             self.pause_wizard(uid)
             raw = json.loads(source["data"])
             data = {key: raw[key] for key, _ in FIELDS
                     if key not in ("start", "close_at", "payment_url") and key in raw and raw[key] is not None}
             if raw.get("payment_url"):
-                self.send(uid, "Ссылка прошлого турнира не переносится. Добавьте актуальную в новом черновике.")
+                self.send(uid, tr('Ссылка прошлого турнира не переносится. Добавьте актуальную в новом черновике.'))
             self.repeat_prompt(uid, {"kind": "repeat", "step": "date", "data": data,
                                      "old_time": datetime.fromtimestamp(source["start"], TZ).strftime("%H:%M"),
                                      "cutoff_gap": max(0, source["start"] - source["close_at"])})
@@ -1993,26 +2022,26 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             self.pause_wizard(uid)
             source = self.s.event(int(p[1]))
             if source["status"] == "trash":
-                raise RuleError("Сначала восстановите черновик из корзины.")
+                raise RuleError(tr('Сначала восстановите черновик из корзины.'))
             data = json.loads(source["data"])
             data.pop("start", None)
             data.pop("close_at", None)
             data.pop("payment_url", None)
             data["currency"] = AED
             eid = self.s.save_event(uid, data)
-            self.send(uid, "Копия сохранена. Укажите новую дату и время; записи, очередь и оплаты не копируются.")
+            self.send(uid, tr('Копия сохранена. Укажите новую дату и время; записи, очередь и оплаты не копируются.'))
             self.wizard_prompt(uid, {"kind": "wizard", "index": 3, "eid": eid, "data": data})
         elif a in ("trash_draft", "restore_draft", "delete_draft", "delete_yes"):
             eid = int(p[1])
             if a == "delete_draft":
-                self.send(uid, "Окончательно удалить черновик? Восстановить его будет нельзя.",
-                          kb([[("Удалить навсегда", f"delete_yes:{eid}"), ("Отмена", f"ae:{eid}")]]))
+                self.send(uid, tr('Окончательно удалить черновик? Восстановить его будет нельзя.'),
+                          kb([[(tr('Удалить навсегда'), f"delete_yes:{eid}"), (tr('Отмена'), f"ae:{eid}")]]))
                 return
             self.s.trash_draft(uid, eid, restore=a == "restore_draft", delete=a == "delete_yes")
             session = self.s.session(uid)
             if session and session.get("eid") == eid:
                 self.s.session(uid, clear=True)
-            self.send(uid, "Удалено навсегда." if a == "delete_yes" else "Восстановлено." if a == "restore_draft" else "Перемещено в корзину.")
+            self.send(uid, tr('Удалено навсегда.') if a == "delete_yes" else tr('Восстановлено.') if a == "restore_draft" else tr('Перемещено в корзину.'))
             self.event_list(uid, "drafts" if a == "restore_draft" else "trash")
         elif a == "participants":
             self.users_page(uid, int(p[2]), int(p[1]))
@@ -2023,12 +2052,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a == "users_search":
             self.pause_wizard(uid)
             self.s.session(uid, {"kind":"users_search"})
-            self.send(uid, "Введите часть имени, никнейма или @username (от двух символов).",
-                      kb([[("Все участники", "users:0")]]))
+            self.send(uid, tr('Введите часть имени, никнейма или @username (от двух символов).'),
+                      kb([[(tr('Все участники'), "users:0")]]))
         elif a == "users_search_page":
             search = self.s.session(uid)
             if not search or search.get("kind") != "users_search" or search.get("token") != p[1]:
-                raise RuleError("Этот поиск устарел. Нажмите «Найти игрока» заново.")
+                raise RuleError(tr('Этот поиск устарел. Нажмите «Найти игрока» заново.'))
             self.users_page(uid, int(p[2]), search=search)
         elif a == "person":
             self.person(uid, int(p[1]), return_page=int(p[2]) if len(p)>2 else None)
@@ -2037,26 +2066,25 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a == "changelevel":
             target = int(p[1])
             eid = int(p[2]) if len(p) > 2 else 0
-            self.send(uid, "Выберите новый уровень. Рейтинг начнёт считаться от стартового значения этого уровня. "
-                           "История уже сыгранных турниров не изменится.",
+            self.send(uid, tr('Выберите новый уровень. Рейтинг начнёт считаться от стартового значения этого уровня. История уже сыгранных турниров не изменится.'),
                       kb([[(f"{v} · {LEVEL_START_RATINGS[v]:.3f}", f"setlevel_v3:{target}:{v}:{eid}")] for v in self.levels]))
         elif a in ("setlevel", "setlevel_v2"):
-            raise RuleError("Меню смены уровня обновилось. Откройте карточку игрока заново.")
+            raise RuleError(tr('Меню смены уровня обновилось. Откройте карточку игрока заново.'))
         elif a == "setlevel_v3":
             target, level, eid = int(p[1]), p[2], int(p[3])
             token = secrets.token_hex(4)
             before, changed = self.s.change_player_level(uid, target, level, token)
             if not changed:
-                self.send(uid, f"У игрока уже уровень {esc(level)}.")
+                self.send(uid, trf('У игрока уже уровень {0}.', format((esc(level)), '')))
                 self.person(uid, target, eid or None)
                 return
-            self.send(uid, f"Уровень изменён: <b>{esc(before)} → {esc(level)}</b>. Сообщить игроку в личке?",
-                      kb([[("Оповестить 📢", f"level_notice:{target}:{token}:1:{eid}"),
-                           ("Не оповещать ✖️", f"level_notice:{target}:{token}:0:{eid}")]]))
+            self.send(uid, trf('Уровень изменён: <b>{0} → {1}</b>. Сообщить игроку в личке?', format((esc(before)), ''), format((esc(level)), '')),
+                      kb([[(tr('Оповестить 📢'), f"level_notice:{target}:{token}:1:{eid}"),
+                           (tr('Не оповещать ✖️'), f"level_notice:{target}:{token}:0:{eid}")]]))
         elif a == "level_notice":
             target, token, notify, eid = int(p[1]), p[2], p[3] == "1", int(p[4])
             self.s.decide_level_notice(uid, target, token, notify)
-            self.send(uid, "Уведомление поставлено в очередь." if notify else "Уровень изменён без уведомления.")
+            self.send(uid, tr('Уведомление поставлено в очередь.') if notify else tr('Уровень изменён без уведомления.'))
             self.person(uid, target, eid or None)
         elif a == "verify_level":
             target, level, verified, eid = int(p[1]), p[2], p[3] == "1", int(p[4])
@@ -2067,26 +2095,25 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             group = self.group_id()
             profile = self.s.user(target)
             if not profile or target not in self.s.verified_level_ids():
-                raise RuleError("Сначала подтвердите текущий уровень игрока.")
-            title = self.api.call("getChat", chat_id=group).get("title") or "Подключённая группа"
-            self.send(uid, f"Показать тег «{esc(self.level_chat_tag(profile['level']))}» рядом с именем {player(profile)} в группе <b>{esc(title)}</b>? "
-                           "Сообщение в группу не отправляется.",
-                      kb([[("Поставить тестовый тег",f"tag_level_apply:{target}:{group}:{profile['level']}")],
-                          [("Отмена",f"person:{target}")]]))
+                raise RuleError(tr('Сначала подтвердите текущий уровень игрока.'))
+            title = self.api.call("getChat", chat_id=group).get("title") or tr('Подключённая группа')
+            self.send(uid, trf('Показать тег «{0}» рядом с именем {1} в группе <b>{2}</b>? Сообщение в группу не отправляется.', format((esc(self.level_chat_tag(profile['level']))), ''), format((player(profile)), ''), format((esc(title)), '')),
+                      kb([[(tr('Поставить тестовый тег'),f"tag_level_apply:{target}:{group}:{profile['level']}")],
+                          [(tr('Отмена'),f"person:{target}")]]))
         elif a == "tag_level_apply":
             target, group, level = int(p[1]), int(p[2]), p[3]
             if self.group_id() != group:
-                raise RuleError("Подключённая группа изменилась. Откройте карточку игрока заново.")
+                raise RuleError(tr('Подключённая группа изменилась. Откройте карточку игрока заново.'))
             self.apply_chat_level_tag(group, target, level)
-            self.send(uid, "Telegram подтвердил установку тега. Проверьте, как он выглядит в чате.")
+            self.send(uid, tr('Telegram подтвердил установку тега. Проверьте, как он выглядит в чате.'))
             self.person(uid, target)
         elif a == "tag_level_clear":
             target = int(p[1])
             tracked = self.s.roster_level_tag(self.group_id(),target)
             if not tracked:
-                raise RuleError("Тестового тега бота нет.")
+                raise RuleError(tr('Тестового тега бота нет.'))
             self.clear_chat_level_tag(tracked)
-            self.send(uid, "Тестовый тег бота больше не установлен.")
+            self.send(uid, tr('Тестовый тег бота больше не установлен.'))
             self.person(uid, target)
         elif a == "paid":
             self.s.paid(uid, int(p[1]), int(p[2]), p[3] == "1")
@@ -2096,11 +2123,11 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif a in ("withdraw_yes", "withdraw_no"):
             s = self.s.session(uid)
             if not s or s.get("kind") != "withdraw_review" or s.get("token") != p[1]:
-                raise RuleError("Подтверждение устарело. Откройте игрока заново.")
+                raise RuleError(tr('Подтверждение устарело. Откройте игрока заново.'))
             eid, target = s["eid"], s["target"]
             if a == "withdraw_yes":
                 self.s.withdraw_apply(uid, eid, target, s["expected"])
-                self.send(uid, "Игрок снят с турнира. Место освобождено.")
+                self.send(uid, tr('Игрок снят с турнира. Место освобождено.'))
             self.s.session(uid, clear=True)
             self.person(uid, target, eid)
         elif a == "move":
@@ -2110,68 +2137,76 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.withdraw_prompt(uid, eid, target)
                 return
             state = self.s.join(eid, target, p[3], force=True, actor=uid)
-            self.send(uid, f"Новый статус: {LABELS[state]}.")
+            self.send(uid, trf('Новый статус: {0}.', format((tr(LABELS[state])), '')))
             self.person(uid, target, eid)
         elif a == "psearch":
             self.s.session(uid, {"kind": "psearch"})
-            self.send(uid, "Введите код игрока P-… из его личного профиля.")
+            self.send(uid, tr('Введите код игрока P-… из его личного профиля.'))
         elif a == "tsearch":
             self.s.session(uid, {"kind":"tsearch"})
-            self.send(uid, "Введите код турнира, например T-00042.")
+            self.send(uid, tr('Введите код турнира, например T-00042.'))
         elif a == "oc":
-            raise RuleError("Галочка теперь подтверждает уровень. Откройте карточку игрока заново.")
+            raise RuleError(tr('Галочка теперь подтверждает уровень. Откройте карточку игрока заново.'))
         elif a in ("add", "rstart"):
             self.s.session(uid, {"kind":"add","eid":int(p[1]),"outgoing":int(p[2]) if a=="rstart" else None})
-            self.send(uid, "Введите код игрока P-… из его личного профиля. Перед изменением покажу подтверждение.")
+            self.send(uid, tr('Введите код игрока P-… из его личного профиля. Перед изменением покажу подтверждение.'))
         elif a == "ryes":
             s = self.s.session(uid)
             if not s or s.get("kind") != "roster_review" or s.get("token") != p[1]:
-                raise RuleError("Предпросмотр устарел. Начните заново.")
+                raise RuleError(tr('Предпросмотр устарел. Начните заново.'))
             self.s.roster_apply(uid, s["eid"], s["target"], s["outgoing"], s["expected"])
             self.s.session(uid, clear=True)
-            self.send(uid, "Состав обновлён. При необходимости отдельно введите результаты.")
+            self.send(uid, tr('Состав обновлён. При необходимости отдельно введите результаты.'))
             self.person(uid, s["target"], s["eid"])
         elif a == "pin":
             e = self.s.event(int(p[1]))
             if not e["roster_msg"]:
-                raise RuleError("Карточка ещё не отправлена в группу.")
+                raise RuleError(tr('Карточка ещё не отправлена в группу.'))
             self.api.call("pinChatMessage", chat_id=self.group_id(), message_id=e["roster_msg"], disable_notification=True)
-            self.send(uid, "Карточка закреплена.")
+            self.send(uid, tr('Карточка закреплена.'))
         elif a == "registration_post":
             self.registration_post(self.group_id())
-            self.send(uid, "Сообщение регистрации опубликовано и закреплено.")
+            self.send(uid, tr('Сообщение регистрации опубликовано и закреплено.'))
         elif a in ("broadcast", "broadcast_event"):
             target = "all" if a == "broadcast" else p[1]
             self.s.session(uid, {"kind": "broadcast", "target": target})
-            self.send(uid, "Введите текст рассылки. Перед отправкой будет предпросмотр и подтверждение.\n/cancel — отменить.")
+            self.send(uid, tr('Введите текст рассылки. Перед отправкой будет предпросмотр и подтверждение.\n/cancel — отменить.'))
         elif a == "broadcast_confirm":
             s = self.s.session(uid)
             if not s or s["kind"] != "broadcast_confirm":
-                raise RuleError("Эта рассылка уже отправлена или отменена.")
+                raise RuleError(tr('Эта рассылка уже отправлена или отменена.'))
             n = self.s.queue_broadcast(uid, s["target"], esc(s["text"]))
             self.s.session(uid, clear=True)
-            self.send(uid, f"Рассылка поставлена в очередь: {n} получателей.")
+            self.send(uid, trf('Рассылка поставлена в очередь: {0} получателей.', format((n), '')))
         elif a == "discard":
             self.s.session(uid, clear=True)
             self.admin_menu(uid)
         elif a == "settings":
             n = self.s.get_setting("offer_minutes", 30)
-            self.send(uid, f"Часовой пояс: Дубай\nСрок подтверждения места: {n} мин\nГотовые игроки идут по времени готовности.\nУровни: {esc(', '.join(self.levels))}",
-                      kb([[("Изменить срок", "offer_minutes")]]))
+            self.send(uid, trf('Часовой пояс: Дубай\nСрок подтверждения места: {0} мин\nГотовые игроки идут по времени готовности.\nУровни: {1}', format((n), ''), format((esc(', '.join(self.levels))), '')),
+                      kb([[(tr('Изменить срок'), "offer_minutes")]]))
         elif a == "offer_minutes":
             self.s.session(uid, {"kind": "offer_minutes"})
-            self.send(uid, "Сколько минут давать для подтверждения места? От 1 до 1440.")
+            self.send(uid, tr('Сколько минут давать для подтверждения места? От 1 до 1440.'))
         elif a == "tasks":
             with self.s.db() as c:
                 failed = c.execute("SELECT count(*) FROM outbox WHERE state='failed'").fetchone()[0]
                 dm = c.execute("SELECT count(*) FROM users WHERE dm_error!=''").fetchone()[0]
                 offers = c.execute("SELECT count(*) FROM entries WHERE status='offered'").fetchone()[0]
                 review = c.execute("SELECT count(*) FROM entries WHERE paid=1 AND status!='confirmed'").fetchone()[0]
-            self.send(uid, f"<b>Сводка администратора</b>\nАктивных предложений: {offers}\nОплат вне состава: {review}\nИгроков с ошибками доставки: {dm}\nНе доставлено сообщений: {failed}")
+            self.send(uid, trf('<b>Сводка администратора</b>\nАктивных предложений: {0}\nОплат вне состава: {1}\nИгроков с ошибками доставки: {2}\nНе доставлено сообщений: {3}', format((offers), ''), format((review), ''), format((dm), ''), format((failed), '')))
         else:
-            raise RuleError("Кнопка устарела. Откройте /admin.")
+            raise RuleError(tr('Кнопка устарела. Откройте /admin.'))
 
     def handle(self, update):
+        callback = update.get("callback_query") or {}
+        message = callback.get("message") or update.get("message") or {}
+        sender = callback.get("from") or message.get("from") or {}
+        private = (message.get("chat") or {}).get("type") == "private"
+        with using_language(self.s.chat_language(sender["id"]) if private and sender.get("id") else "ru"):
+            return self._handle(update)
+
+    def _handle(self, update):
         uid = None
         private = False
         q = update.get("callback_query")
@@ -2198,7 +2233,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     self.s.group_activity(chat, uid, m.get("date"))
                 self.handle_message(m)
         except (RuleError, ValueError, KeyError, IndexError) as exc:
-            error = str(exc) if isinstance(exc, RuleError) else "Кнопка или ввод устарели. Откройте /start."
+            error = str(exc) if isinstance(exc, RuleError) else tr('Кнопка или ввод устарели. Откройте /start.')
             if q and not private:
                 self.api.call("answerCallbackQuery", callback_query_id=q["id"], text=error[:180], show_alert=True)
             elif uid and private:
@@ -2209,12 +2244,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             LOG.warning("Telegram action failed: %s", exc)
             if q and not private:
                 try:
-                    self.group_answer(q, "Не удалось показать ответ. Нажмите кнопку ещё раз для проверки.", alert=True)
+                    self.group_answer(q, tr('Не удалось показать ответ. Нажмите кнопку ещё раз для проверки.'), alert=True)
                 except APIError:
                     pass
             if uid and private:
                 try:
-                    self.send(uid, "Не удалось выполнить действие в Telegram. Повторите позже; сохранённые данные не потеряны.")
+                    self.send(uid, tr('Не удалось выполнить действие в Telegram. Повторите позже; сохранённые данные не потеряны.'))
                 except APIError:
                     pass
 
@@ -2225,23 +2260,23 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
     def ensure_chat_tag_right(self, group):
         bot = self.api.call("getChatMember", chat_id=group, user_id=self.bot_id)
         if bot.get("status") not in ("administrator","creator") or not bot.get("can_manage_tags"):
-            raise RuleError("Для теста включите у бота право админа «Управление тегами» в этой группе.")
+            raise RuleError(tr('Для теста включите у бота право админа «Управление тегами» в этой группе.'))
 
     def apply_chat_level_tag(self, group, target, level):
         profile = self.s.user(target)
         if not profile or profile["level"] != level or target not in self.s.verified_level_ids():
-            raise RuleError("Подтверждение уровня устарело. Откройте карточку игрока заново.")
+            raise RuleError(tr('Подтверждение уровня устарело. Откройте карточку игрока заново.'))
         self.ensure_chat_tag_right(group)
         member = self.api.call("getChatMember", chat_id=group, user_id=target)
         if member.get("status") != "member":
-            raise RuleError("Для теста нужен обычный участник группы, не администратор.")
+            raise RuleError(tr('Для теста нужен обычный участник группы, не администратор.'))
         tracked = self.s.roster_level_tag(group,target)
         existing = member.get("tag") or ""
         if existing and (not tracked or existing != tracked["tag"]):
-            raise RuleError("У игрока уже есть другой тег Telegram. Бот его не заменяет.")
+            raise RuleError(tr('У игрока уже есть другой тег Telegram. Бот его не заменяет.'))
         tag = self.level_chat_tag(level)
         if self.api.call("setChatMemberTag", chat_id=group,user_id=target,tag=tag) is not True:
-            raise RuleError("Telegram не подтвердил установку тега.")
+            raise RuleError(tr('Telegram не подтвердил установку тега.'))
         self.s.keep_roster_level_tag(group,target,level,tag)
 
     def clear_chat_level_tag(self, tracked):
@@ -2250,7 +2285,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         member = self.api.call("getChatMember",chat_id=group,user_id=target)
         if member.get("tag")==tag and member.get("status")=="member":
             if self.api.call("setChatMemberTag",chat_id=group,user_id=target,tag="") is not True:
-                raise RuleError("Telegram не подтвердил удаление тега.")
+                raise RuleError(tr('Telegram не подтвердил удаление тега.'))
         self.s.forget_roster_level_tag(group,target,tag)
 
     def clean_stale_level_tags(self):
@@ -2289,9 +2324,11 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 self.s.notification_result(n, "cancelled")
                 continue
             try:
-                keyboard = json.loads(n["keyboard"]) if n["keyboard"] else kb([[("Турниры", "events")]])
-                text = self.s.personal_result_message(n["event_id"], n["user_id"], updated=n["text"] == "updated") if n["kind"] == "personal_result" else n["text"]
-                self.send(n["user_id"], esc(text) if n["kind"] != "broadcast" else text, keyboard)
+                with using_language(self.s.chat_language(n["user_id"])):
+                    keyboard = local_keyboard(json.loads(n["keyboard"])) if n["keyboard"] else kb([[(tr("Турниры"), "events")]])
+                    text = (self.s.personal_result_message(n["event_id"], n["user_id"], updated=n["text"] == "updated")
+                            if n["kind"] == "personal_result" else n["text"] if n["kind"] == "broadcast" else queued_text(n["text"]))
+                    self.send(n["user_id"], esc(text) if n["kind"] != "broadcast" else text, keyboard)
                 self.s.notification_result(n, "sent")
             except APIError as exc:
                 permanent = exc.code in (400, 403) or n["attempts"] >= 7
@@ -2344,26 +2381,41 @@ def start_health_server():
     return server
 
 
+def private_commands():
+    return [
+        {"command": "start", "description": tr('Меню и регистрация')},
+        {"command": "tournaments", "description": tr('Ближайшие турниры')},
+        {"command": "my", "description": tr('Мои регистрации')},
+        {"command": "rating", "description": tr('Мой Рейтинг 🏆')},
+        {"command": "admin", "description": tr('Админка')},
+        {"command": "id", "description": tr('Мой Telegram ID')},
+        {"command": "cancel", "description": tr('Отменить текущий ввод')},
+        {"command": "availability", "description": tr('Моё время 🎾')},
+        {"command": "play", "description": tr('Хочу сыграть сегодня или завтра')},
+        {"command": "eng", "description": "English"},
+        {"command": "ru", "description": tr('Русский')},
+    ]
+
+
+@russian
 def configure_private_commands(api):
-    api.call("setMyCommands", scope={"type": "all_private_chats"}, commands=[
-        {"command": "start", "description": "Меню и регистрация"},
-        {"command": "tournaments", "description": "Ближайшие турниры"},
-        {"command": "my", "description": "Мои регистрации"},
-        {"command": "rating", "description": "Мой Рейтинг 🏆"},
-        {"command": "admin", "description": "Админка"},
-        {"command": "id", "description": "Мой Telegram ID"},
-        {"command": "cancel", "description": "Отменить текущий ввод"},
-        {"command": "availability", "description": "Моё время 🎾"},
-        {"command": "play", "description": "Хочу сыграть сегодня или завтра"},
-    ])
+    api.call("setMyCommands", scope={"type": "all_private_chats"}, commands=private_commands())
     # Remove the old global command list that appeared in group chats.
     api.call("deleteMyCommands", scope={"type": "default"})
 
 
+def configure_english_description(api):
+    current = api.call("getMyDescription", language_code="en").get("description")
+    if not current or current == api.call("getMyDescription").get("description"):
+        api.call("setMyDescription", language_code="en",
+                 description="🎾 Sign up for padel games and training in Dubai. See your results and rating. Send /eng to use the bot in English.")
+
+
+@russian
 def configure_group_commands(api, chat):
     api.call("setMyCommands", scope={"type": "chat", "chat_id": chat}, commands=[
-        {"command": "tournaments", "description": "Ближайшие турниры · ответ в личку"},
-        {"command": "rating", "description": "Рейтинг · ответ в личку"},
+        {"command": "tournaments", "description": tr('Ближайшие турниры · ответ в личку')},
+        {"command": "rating", "description": tr('Рейтинг · ответ в личку')},
     ])
 
 
@@ -2407,8 +2459,13 @@ def main():
         configure_private_commands(api)
     except APIError as exc:
         LOG.warning("Could not set private command scope: %s", exc)
+    try:
+        configure_english_description(api)
+    except APIError:
+        LOG.warning("Could not configure English bot description")
     bound = store.get_setting("group_id", group)
     if bound:
+        store.refresh_language_buttons_once()
         try:
             configure_group_commands(api, int(bound))
         except (APIError, ValueError) as exc:

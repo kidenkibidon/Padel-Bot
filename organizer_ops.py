@@ -1,4 +1,5 @@
 """Private organiser roster actions. Database IDs and result history remain stable."""
+from i18n import tr, trf
 import secrets
 
 
@@ -46,7 +47,7 @@ class OrganizerOps:
             e = self._event(c, eid)
             r = c.execute("SELECT status,joined_at FROM entries WHERE event_id=? AND user_id=?", (eid,uid)).fetchone()
             if e["status"] not in ("published", "closed", "completed") or not r or r["status"] != "confirmed" or r["joined_at"] != stamp:
-                raise RuleError("Состав изменился. Откройте игрока заново.")
+                raise RuleError(tr('Состав изменился. Откройте игрока заново.'))
             old = c.execute("SELECT 1 FROM organizer_checks WHERE event_id=? AND user_id=?", (eid,uid)).fetchone()
             if bool(old) == bool(checked):
                 return
@@ -60,24 +61,24 @@ class OrganizerOps:
         from core import RuleError
         e = self._event(c, eid)
         if e["status"] not in ("published","closed","completed"):
-            raise RuleError("Состав можно изменить только у опубликованного, закрытого или завершённого турнира.")
+            raise RuleError(tr('Состав можно изменить только у опубликованного, закрытого или завершённого турнира.'))
         if c.execute("SELECT 1 FROM event_results WHERE event_id=? LIMIT 1", (eid,)).fetchone():
-            raise RuleError("Результаты уже сохранены. Состав не изменён: нужна отдельная проверка исторической записи.")
+            raise RuleError(tr('Результаты уже сохранены. Состав не изменён: нужна отдельная проверка исторической записи.'))
         u = c.execute("SELECT level,private_started FROM users WHERE id=?", (uid,)).fetchone()
         if not u or not u["level"] or not u["private_started"]:
-            raise RuleError("Игрок должен сначала зарегистрироваться в личном чате бота.")
+            raise RuleError(tr('Игрок должен сначала зарегистрироваться в личном чате бота.'))
         def entry(target):
             return c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid,target)).fetchone()
         incoming = entry(uid)
         if incoming and incoming["status"] == "confirmed":
-            raise RuleError("Этот игрок уже в основном составе.")
+            raise RuleError(tr('Этот игрок уже в основном составе.'))
         outgoing = entry(old_uid) if old_uid is not None else None
         if old_uid is not None and (not outgoing or outgoing["status"] != "confirmed"):
-            raise RuleError("Заменяемого игрока уже нет в основном составе.")
+            raise RuleError(tr('Заменяемого игрока уже нет в основном составе.'))
         count = c.execute("SELECT count(*) FROM entries WHERE event_id=? AND status='confirmed'", (eid,)).fetchone()[0]
         count += self._guest_count(c, eid)
         if count - int(outgoing is not None) >= e["capacity"]:
-            raise RuleError("Свободных мест нет. Откройте карточку игрока для замены.")
+            raise RuleError(tr('Свободных мест нет. Откройте карточку игрока для замены.'))
         def snapshot(r):
             return [r[k] for k in ("status","joined_at","paid","paid_amount")] if r else None
         return [e["status"], e["revision"], count, snapshot(incoming), snapshot(outgoing)]
@@ -91,7 +92,7 @@ class OrganizerOps:
         with self.db() as c:
             actual = self._roster_review(c, eid, uid, old_uid)
             if actual != expected:
-                raise RuleError("Состав или оплата изменились. Откройте новый предпросмотр.")
+                raise RuleError(tr('Состав или оплата изменились. Откройте новый предпросмотр.'))
             if old_uid is not None:
                 c.execute("UPDATE entries SET status='declined',ready_at=NULL,offer_until=NULL WHERE event_id=? AND user_id=?", (eid,old_uid))
             c.execute("""INSERT INTO entries(event_id,user_id,status,joined_at) VALUES(?,?,'confirmed',?)
@@ -105,14 +106,14 @@ class OrganizerOps:
         from core import RuleError
         event = self._event(c, eid)
         if event["status"] not in ("published", "closed"):
-            raise RuleError("Снять игрока можно только до завершения турнира.")
+            raise RuleError(tr('Снять игрока можно только до завершения турнира.'))
         entry = c.execute("SELECT * FROM entries WHERE event_id=? AND user_id=?", (eid,uid)).fetchone()
         if not entry or entry["status"] != "confirmed":
-            raise RuleError("Игрок уже не в основном составе.")
+            raise RuleError(tr('Игрок уже не в основном составе.'))
         if c.execute("SELECT 1 FROM event_results WHERE event_id=? LIMIT 1", (eid,)).fetchone():
-            raise RuleError("Итоги уже сохранены. Состав не изменён.")
+            raise RuleError(tr('Итоги уже сохранены. Состав не изменён.'))
         if f"p:{uid}" in self._live_data(c, eid)["games"]:
-            raise RuleError("У игрока уже есть сыгранный раунд. Сначала проверьте результаты раунда.")
+            raise RuleError(tr('У игрока уже есть сыгранный раунд. Сначала проверьте результаты раунда.'))
         return [event["status"], event["revision"], entry["joined_at"], entry["paid"], entry["paid_amount"]]
 
     def withdraw_preview(self, eid, uid):
@@ -123,7 +124,7 @@ class OrganizerOps:
         from core import RuleError
         with self.db() as c:
             if self._withdraw_review(c, eid, uid) != expected:
-                raise RuleError("Состав или оплата изменились. Откройте новый предпросмотр.")
+                raise RuleError(tr('Состав или оплата изменились. Откройте новый предпросмотр.'))
             c.execute("""UPDATE entries SET status='declined',ready_at=NULL,offer_until=NULL
                          WHERE event_id=? AND user_id=?""", (eid,uid))
             c.execute("DELETE FROM organizer_checks WHERE event_id=? AND user_id=?", (eid,uid))
