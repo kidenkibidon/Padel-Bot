@@ -26,7 +26,7 @@
   let selectedTab = "events";
   let selectedDate = "";
   let calendarMonth = "";
-  let calendarRefreshBusy = false;
+  let clubRefreshBusy = false;
   const copy = () => t[language];
   const displayFormat = value => language === "en" ? (formatNames.get(value) || value) : value;
   const displayDate = value => {
@@ -59,8 +59,8 @@
     }
     if (selected === "calendar" && data) {
       renderCalendar();
-      void refreshCalendar();
     }
+    if (selected === "calendar" || selected === "players") void refreshClubViews();
   }
   const terms = value => norm(value).split(/\s+/).filter(Boolean);
   const codeDigits = value => clean(value).replace(/[^a-z0-9]/gi,"").toLowerCase();
@@ -195,9 +195,9 @@
       if (active) active.focus();
     }
   }
-  async function refreshCalendar() {
-    if (!data || !tg?.initData || opened || document.hidden || selectedTab!=="calendar" || calendarRefreshBusy) return;
-    calendarRefreshBusy=true;
+  async function refreshClubViews() {
+    if (!data || !tg?.initData || opened || document.hidden || !["calendar","players"].includes(selectedTab) || clubRefreshBusy) return;
+    clubRefreshBusy=true;
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),20000);
     try {
@@ -207,8 +207,15 @@
       });
       if (!response.ok) return;
       const value=await response.json();
-      if (!Array.isArray(value.tournaments) || opened || selectedTab!=="calendar") return;
-      if (JSON.stringify(data.tournaments)!==JSON.stringify(value.tournaments)) {
+      if (opened || !["calendar","players"].includes(selectedTab)) return;
+      if (Array.isArray(value.players) && JSON.stringify(data.players)!==JSON.stringify(value.players)) {
+        data.players=value.players;
+        const level=$("level").value;
+        putOptions($("level"),[...new Set(asList(value.players).map(x=>clean(x.level)))].sort((a,b)=>a.localeCompare(b)),copy().allLevels);
+        if (asList(value.players).some(row=>row.level===level)) $("level").value=level;
+        renderPlayers();
+      }
+      if (Array.isArray(value.tournaments) && JSON.stringify(data.tournaments)!==JSON.stringify(value.tournaments)) {
         data.tournaments=value.tournaments;
         renderCalendar();
         renderEvents();
@@ -217,7 +224,7 @@
       // Keep the last verified view available during a transient connection failure.
     } finally {
       clearTimeout(timer);
-      calendarRefreshBusy=false;
+      clubRefreshBusy=false;
     }
   }
   const scoreWords = {
@@ -808,6 +815,16 @@
       const tr = create("tr");
       const rank = Number.isInteger(row.rank) && row.rank > 0 ? String(row.rank) : "—";
       const name = create("td","",clean(row.name) || "—");
+      if (Number.isInteger(row.podium) && row.podium>=1 && row.podium<=3) {
+        const medal = create("span","",[""," 🥇"," 🥈"," 🥉"][row.podium]);
+        const label = (language==="en"
+          ? ["","First place in the latest tournament","Second place in the latest tournament","Third place in the latest tournament"]
+          : ["","Первое место в последнем турнире","Второе место в последнем турнире","Третье место в последнем турнире"])[row.podium];
+        medal.setAttribute("role","img");
+        medal.setAttribute("aria-label",label);
+        medal.setAttribute("title",label);
+        name.append(medal);
+      }
       if (clean(row.code)) name.append(create("code","reference player-reference",row.code));
       const meta = [clean(row.level),row.verified === true ? "✓ "+copy().verified : ""].filter(Boolean);
       if (meta.length) name.append(create("span","player-meta",meta.join(" · ")));
@@ -871,8 +888,8 @@
   $("calendar-prev").addEventListener("click",() => shiftCalendar(-1));
   $("calendar-next").addEventListener("click",() => shiftCalendar(1));
   $("event-search").addEventListener("input",renderEvents);
-  document.addEventListener("visibilitychange",()=>void refreshCalendar());
-  setInterval(()=>void refreshCalendar(),55000 + Math.floor(Math.random()*12000));
+  document.addEventListener("visibilitychange",()=>void refreshClubViews());
+  setInterval(()=>void refreshClubViews(),55000 + Math.floor(Math.random()*12000));
   $("format").addEventListener("change",renderEvents);
   $("search").addEventListener("input",renderPlayers);
   $("level").addEventListener("change",renderPlayers);

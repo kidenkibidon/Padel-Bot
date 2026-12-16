@@ -191,9 +191,11 @@ class MiniApp:
         rows = sorted(store.admin_player_roster(),
                       key=lambda row: (row["rank"] is None, row["rank"] or 0,
                                        _name(row).casefold(), row["id"]))
+        podium = store.current_podium()
         players = [
             {"name": _name(row), "level": row.get("level"), "rating": row["rating"],
-             "rank": row["rank"], "verified": bool(row["verified"]), "code": refs.get(row["id"], "")}
+             "rank": row["rank"], "verified": bool(row["verified"]), "code": refs.get(row["id"], ""),
+             "podium": podium.get(row["id"])}
             for row in rows
         ]
         lifecycle = store.tournament_lifecycles()

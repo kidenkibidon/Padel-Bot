@@ -76,10 +76,17 @@ def kb(rows):
     return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in rows]}
 
 
-def player(r):
+PODIUM_MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
+
+
+def medal_suffix(place):
+    return f" {PODIUM_MEDALS[place]}" if place in PODIUM_MEDALS else ""
+
+
+def player(r, place=None):
     # Public lists use plain profile names, without mentions or profile links.
     name = (r.get("nickname") or r.get("display") or tr('Игрок')).replace("@", "＠")
-    return esc(name) + " · " + esc(r.get("level") or "—")
+    return esc(name) + medal_suffix(place) + " · " + esc(r.get("level") or "—")
 
 
 class APIError(Exception):
@@ -253,7 +260,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         u = self.s.user(uid)
         if not u or not u["level"]:
             return self.start_registration(uid)
-        return self.send(uid, player(u) + trf('\n🎾 Сыграно турниров: {0}', format((self.s.tournaments_played(uid)), ''))
+        return self.send(uid, player(u, self.s.current_podium().get(uid)) + trf('\n🎾 Сыграно турниров: {0}', format((self.s.tournaments_played(uid)), ''))
                          + "\n" + self.rating_profile_text(uid)
                          + tr('\nБуквенный уровень обновляется автоматически по текущему рейтингу после учтённых турниров.'),
                          kb([[(tr('Никнейм'), "nickname"), (tr('Мои результаты'), "history:0")],
@@ -381,6 +388,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                          for key, limit in (("format", 48), ("court", 65), ("included", 120))
                          if len(e.get(key) or "") > limit}}
         entries = self.public_roster(e["id"]) if entries is None else entries
+        podium = self.s.current_podium() if entries and e["status"] in ("published", "closed") else {}
         n = sum(r["status"] == "confirmed" for r in entries)
         waiting = sum(r["status"] == "ready" for r in entries)
         unsure = sum(r["status"] == "unsure" for r in entries)
@@ -444,11 +452,12 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 compact["display"] = compact["display"][:30]
                 if compact.get("nickname"):
                     compact["nickname"] = compact["nickname"][:30]
-                label = (esc(compact["display"].replace("@", "＠")) + tr(' · гость')) if r.get("guest") else player(compact)
+                place = podium.get(r["user_id"])
+                label = (esc(compact["display"].replace("@", "＠")) + tr(' · гость')) if r.get("guest") else player(compact, place)
                 if not r.get("guest") and (r["user_id"] in checked or (organizer and r["status"] == "confirmed")):
                     rating = self.s.rating_profile(r["user_id"])["rating"]
                     name = (compact.get("nickname") or compact.get("display") or tr('Игрок')).replace("@", "＠")
-                    label = f"{esc(name)} · {rating:.3f} {esc(compact.get('level') or '—')}"
+                    label = f"{esc(name)}{medal_suffix(place)} · {rating:.3f} {esc(compact.get('level') or '—')}"
                 mark = " ☑️" if r["user_id"] in checked else ""
                 line = f"\n{index}. {label}{mark}"
                 if index == 1:
@@ -486,12 +495,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         lines = [trf('<b>Состав турнира</b> · {0}/{1}', format((page+1), ''), format((pages), ''))]
         selected = entries[page*15:(page+1)*15]
         checked = self.s.verified_level_ids()
+        podium = self.s.current_podium()
         for index, r in enumerate(selected, page*15+1):
-            label = esc(r["display"].replace("@", "＠")) + tr(' · гость') if r.get("guest") else player(r)
+            place = podium.get(r["user_id"])
+            label = esc(r["display"].replace("@", "＠")) + tr(' · гость') if r.get("guest") else player(r, place)
             if r["user_id"] in checked:
                 name = (r.get("nickname") or r.get("display") or tr('Игрок')).replace("@", "＠")
                 rating = self.s.rating_profile(r["user_id"])["rating"]
-                label = f"{esc(name)} · {rating:.3f} {esc(r.get('level') or '—')} ☑️"
+                label = f"{esc(name)}{medal_suffix(place)} · {rating:.3f} {esc(r.get('level') or '—')} ☑️"
             lines.append(f"{index}. {label} — {tr(LABELS[r['status']])}")
         if not entries:
             lines.append(tr('Пока никто не записался.'))
@@ -973,11 +984,13 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         text = [trf('<b>Мой Рейтинг 🏆 · {0}</b>', format((esc(level) if level != 'all' else tr('Все уровни')), '')),
                 trf('Страница {0}/{1} · без срока действия', format((page+1), ''), format((pages), ''))]
         checked = self.s.verified_level_ids()
+        podium = self.s.current_podium()
         for i, player in enumerate(players[page*10:(page+1)*10], start=page*10+1):
             name = player["display"].replace("@", "＠")[:40]
             flag = tr(' · предвар.') if player["rated_events"] < 3 else ""
             mark = " ☑️" if player["user_id"] in checked else ""
-            text.append(f"{i}. {esc(name)} · <b>{player['rating']:.3f}</b> · {esc(player.get('level') or '—')}{mark}{flag}")
+            medal = medal_suffix(podium.get(player["user_id"]))
+            text.append(f"{i}. {esc(name)}{medal} · <b>{player['rating']:.3f}</b> · {esc(player.get('level') or '—')}{mark}{flag}")
         if not players:
             text.append(tr('Пока нет результатов. Рейтинг появится после подтверждения итогов турнира.'))
         rows = [[(tr('Все'), "ranking:all:0")]]

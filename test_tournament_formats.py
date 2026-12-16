@@ -93,6 +93,46 @@ class FormatFlowTests(unittest.TestCase):
         self.s.live_finalize(999,e,1)
         self.assertEqual(self.s.results(e),{1:1,2:1,3:3,4:3})
 
+    def test_current_podium_rotates_for_all_players_after_new_results_only(self):
+        t, s = self.t, self.s
+        old = self.event("Americano")
+        s.save_results(999, old, {1:1, 2:2, 3:3, 4:4}, range(1,5), {})
+        self.assertEqual(s.current_podium(), {1:1, 2:2, 3:3})
+        t.app.ranking(1)
+        self.assertIn("Player 1 🥇 ·", t.api.calls[-1][1]["text"])
+        self.assertIn("Player 3 🥉 ·", t.api.calls[-1][1]["text"])
+
+        later = s.save_event(999, dict(t.data, format="Парные", capacity=8,
+                                      start=t.data["start"]+7200, close_at=t.data["close_at"]+7200))
+        s.publish(999, later)
+        for uid in range(5,13):
+            s.join(later, uid, "go")
+        first = [scored(["p:5","p:6"],["p:7","p:8"],20,10),
+                 scored(["p:9","p:10"],["p:11","p:12"],15,5)]
+        s.live_save_round(999, later, 1, first, 0)
+        self.assertEqual(s.current_podium(), {1:1, 2:2, 3:3})
+        s.live_finalize(999, later, 1)
+        self.assertEqual(s.results(later), {5:1,6:1,7:5,8:5,9:3,10:3,11:7,12:7})
+        self.assertEqual(s.current_podium(), {5:1,6:1,9:2,10:2,7:3,8:3})
+        t.app.ranking(5)
+        ranking = t.api.calls[-1][1]["text"]
+        self.assertIn("Player 5 🥇 ·", ranking)
+        self.assertNotIn("Player 1 🥇 ·", ranking)
+        t.app.profile(9)
+        self.assertIn("Player 9 🥈 ·", t.api.calls[-1][1]["text"])
+        self.assertIn("Player 7 🥉 ·", t.app.roster_text(later)[0])
+
+        # Editing an older tournament never takes the newest tournament's podium.
+        s.save_results(999, old, {1:3, 2:2, 3:1, 4:4}, range(1,5), s.results(old))
+        self.assertEqual(s.current_podium(), {5:1,6:1,9:2,10:2,7:3,8:3})
+
+        # Draft score corrections do not move medals until the admin confirms.
+        edited = [dict(first[0],score_a=7,score_b=21), first[1]]
+        s.live_save_round(999, later, 1, edited, 1)
+        self.assertEqual(s.current_podium(), {5:1,6:1,9:2,10:2,7:3,8:3})
+        s.live_finalize(999, later, 2)
+        self.assertEqual(s.current_podium(), {7:1,8:1,9:2,10:2,5:3,6:3})
+
     def test_king_rejects_ties_and_finalizes_top_court(self):
         e=self.event(KING_FIXED_LABEL)
         m=scored(["p:1","p:2"],["p:3","p:4"],1,1)

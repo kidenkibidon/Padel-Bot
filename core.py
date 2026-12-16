@@ -640,6 +640,29 @@ class Store(NotificationRules, OrganizerOps, LiveRounds, EnrollmentRules):
             return {r["user_id"]: r["place"] for r in c.execute(
                 "SELECT user_id,place FROM event_results WHERE event_id=? ORDER BY place,user_id", (eid,))}
 
+    def current_podium(self):
+        """Use the latest game with confirmed standings, not the latest edit."""
+        with self.db() as connection:
+            event = connection.execute("""
+                SELECT e.id, e.data, json_extract(s.value,'$.mode') AS scoring_mode
+                FROM events e LEFT JOIN settings s ON s.key='event_scoring:' || e.id
+                WHERE e.status='completed'
+                  AND EXISTS (SELECT 1 FROM event_results r WHERE r.event_id=e.id)
+                ORDER BY CAST(json_extract(e.data,'$.start') AS REAL) DESC, e.id DESC LIMIT 1
+            """).fetchone()
+            if not event:
+                return {}
+            # Fixed-pair points use player ranks (1,1,3,3,5,5). Medals use
+            # pair ranks (1,1,2,2,3,3); don't change recorded places or ratings.
+            paired_points = (format_kind(json.loads(event["data"])) in ("fixed", "match")
+                             and event["scoring_mode"] in ("points", "rounds"))
+            podium = {}
+            for uid, place in connection.execute(
+                    "SELECT user_id,place FROM event_results WHERE event_id=? AND place<=?",
+                    (event["id"], 6 if paired_points else 3)):
+                podium[uid] = (place + 1) // 2 if paired_points else place
+            return podium
+
     def save_results(self, actor, eid, places, participants, previous, scoring=None, previous_scoring=..., *, _live=None, _db=None):
         """Save the full standings and completion atomically; reject concurrent edits."""
         with (self.db() if _db is None else nullcontext(_db)) as c:
@@ -776,6 +799,7 @@ class Store(NotificationRules, OrganizerOps, LiveRounds, EnrollmentRules):
             if self._effective_level(c,row["user_id"],row["declared"]) != row["level"]:
                 c.execute("DELETE FROM player_level_checks WHERE user_id=?", (row["user_id"],))
 
+        # Refresh active cards in place for both rating changes and podium badges.
         c.execute("UPDATE events SET dirty=1 WHERE status IN ('published','closed')")
 
     def rating_profile(self, uid):

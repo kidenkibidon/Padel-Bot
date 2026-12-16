@@ -34,7 +34,7 @@ function setup(admin, options={}) {
   const byId=id=>ids[id]??=new Node("shell");
   const root=byId("event-list"), calls=[];
   const doc={documentElement:{},getElementById:byId,createElement:t=>new Node(t),addEventListener(){}};
-  const data={viewer:{language:options.language??"en",admin},players:[],formats:["Mexicano"],tournaments:[
+  const data={viewer:{language:options.language??"en",admin},players:options.players??[],formats:["Mexicano"],tournaments:[
     {id:12,scoreboard:true,code:"T-00012",phase:"scheduled",status:"published",start:Math.floor(Date.now()/1000)}
   ]};
   if (options.tournaments) data.tournaments=options.tournaments;
@@ -85,6 +85,14 @@ function setup(admin, options={}) {
   return {root,calls,byId,decline:()=>{optedIn=false},agree:()=>{optedIn=true}};
 }
 (async()=>{
+  for (const [language,label] of [["ru","Третье место в последнем турнире"],["en","Third place in the latest tournament"]]) {
+    const view=setup(false,{language,players:[{name:"Player",code:"P-AAAAAAAA",podium:3},{name:"Other",podium:null}]});
+    await wait();
+    const badges=all(view.byId("player-list"),n=>n.attrs.role==="img");
+    assert.equal(badges.length,1);
+    assert.equal(badges[0].attrs["aria-label"],label);
+    assert.match(view.byId("player-list").text,/Player 🥉P-AAAAAAAA/);
+  }
   const member=setup(false);
   await wait();
   button(member.root,"Scores and rounds").fire("click");

@@ -92,7 +92,7 @@ class MiniAppTests(unittest.TestCase):
 
         refs = {17:"P-517ABCD0",31:"P-9AB5000A",3891002:"P-C834AC01"}
         store = SimpleNamespace(admin_player_roster=players, events=events, chat_language=lambda _: "en",
-                                tournament_lifecycles=lambda: {}, miniapp_calendar_metadata=lambda viewer: (refs, {5} if viewer==17 else set(), {4}))
+                                tournament_lifecycles=lambda: {}, current_podium=lambda: {31:2}, miniapp_calendar_metadata=lambda viewer: (refs, {5} if viewer==17 else set(), {4}))
         app = SimpleNamespace(s=store, api=self.api, admins={17}, group_id=lambda: -1234)
         self.backend = MiniApp(app, TOKEN, ["Americano", "Mexicano"], self.tmp.name, lambda: NOW)
 
@@ -135,8 +135,9 @@ class MiniAppTests(unittest.TestCase):
         self.assertEqual(body["formats"], ["Americano", "Mexicano"])
         self.assertEqual([p["rank"] for p in body["players"]], [1, 2, None])
         self.assertEqual([p["name"] for p in body["players"]], ["Guest Two", "Игрок", "Leo"])
+        self.assertEqual([p["podium"] for p in body["players"]], [2, None, None])
         for player in body["players"]:
-            self.assertEqual(set(player), {"name", "level", "rating", "rank", "verified", "code"})
+            self.assertEqual(set(player), {"name", "level", "rating", "rank", "verified", "code", "podium"})
             self.assertRegex(player["code"], r"^P-[A-F0-9]{8}$")
         self.assertEqual([e["status"] for e in body["tournaments"]], ["published", "closed", "completed"])
         for event in body["tournaments"]:
