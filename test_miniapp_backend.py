@@ -145,7 +145,7 @@ class MiniAppTests(unittest.TestCase):
     def test_assets_exact_and_api_has_no_query_or_head_payload(self):
         asset_root = Path(self.tmp.name)
         self.assertFalse(self.backend.assets_ready())
-        for name in ("index.html", "app.js", "style.css"):
+        for name in ("index.html", "app.js", "style.css", "calculator.css", "calculator.js"):
             (asset_root / name).write_text("sample " + name)
         self.assertTrue(self.backend.assets_ready())
         handled, req = self.get(path="/miniapp/")
@@ -255,6 +255,23 @@ class MiniAppScoreTests(unittest.TestCase):
         self.group_api.member={"status":"left"}
         self.assertEqual(self.hit(12345601)[0],403)
         self.assertEqual(self.hit(17,proposal)[0],403)
+
+    def test_provisional_draw_reacts_to_signup_without_saving_or_exposing_edit_tokens(self):
+        member = 12345601
+        initial = self.hit(member)[1]
+        self.assertNotIn("edit", initial)
+        self.assertEqual(initial["preview"]["round"], 1)
+        self.assertEqual(len(initial["preview"]["matches"]), 1)
+        self.assertEqual(len(initial["preview"]["bench"]), 1)
+        self.assertNotIn("1234560", json.dumps(initial["preview"]))
+        for uid in (12345606,12345607,12345608):
+            self.s.join(self.event,uid,"go")
+        self.assertEqual(len(self.hit(member)[1]["preview"]["matches"]), 2)
+        self.s.join(self.event,12345608,"no")
+        current = self.hit(member)[1]
+        self.assertEqual(len(current["preview"]["matches"]), 1)
+        self.assertEqual(len(current["preview"]["bench"]), 3)
+        self.assertFalse(self.s.live_rounds(self.event)["rounds"])
 
     def test_confirmed_roster_changes_before_close_and_stale_draw_cannot_write(self):
         original=self.view()
