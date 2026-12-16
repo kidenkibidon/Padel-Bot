@@ -1,8 +1,8 @@
 (() => {
   "use strict";
   const t = {
-    ru: {heads:"Матч-центр",sub:"Турниры, игроки и клубный рейтинг.",events:"Турниры",players:"Игроки",format:"Формат",allFormats:"Все форматы",allLevels:"Все",search:"Поиск по имени",level:"Уровень",rank:"Место",name:"Игрок",rating:"Рейтинг",verified:"Уровень подтверждён",emptyEvents:"Нет турниров по этому фильтру.",emptyPlayers:"Нет игроков по этому фильтру.",loading:"Подключаемся к боту…",noTelegram:"Открой Mini App в Telegram",noTelegramBody:"Для просмотра клубных данных открой приложение из бота Padel Escape.",unauthorized:"Не удалось проверить доступ",unauthorizedBody:"Закрой приложение и открой его заново из бота. Если ошибка повторится, проверь, что ты в группе Padel Escape.",problem:"Не удалось загрузить данные",problemBody:"Сервер может ещё запускаться. Попробуй снова через несколько секунд.",retry:"Повторить",eventStatuses:{published:"Запись открыта",closed:"Запись закрыта",complete:"Завершён",completed:"Завершён",finished:"Завершён"},locale:"ru-RU"},
-    en: {heads:"Match center",sub:"Tournaments, players and club rankings.",events:"Tournaments",players:"Players",format:"Format",allFormats:"All formats",allLevels:"All",search:"Search by name",level:"Level",rank:"Place",name:"Player",rating:"Rating",verified:"Level verified",emptyEvents:"No tournaments match this filter.",emptyPlayers:"No players match this filter.",loading:"Connecting to the bot…",noTelegram:"Open the Mini App in Telegram",noTelegramBody:"Launch it from the Padel Escape bot to see club data.",unauthorized:"Access could not be verified",unauthorizedBody:"Close the app and open it from the bot. If the problem persists, check your Padel Escape group membership.",problem:"Could not load data",problemBody:"The server may still be starting. Try again in a few seconds.",retry:"Retry",eventStatuses:{published:"Registration open",closed:"Registration closed",complete:"Completed",completed:"Completed",finished:"Completed"},locale:"en-GB"},
+    ru: {heads:"Матч-центр",sub:"Турниры, игроки и клубный рейтинг.",events:"Турниры",players:"Игроки",calendar:"Календарь",eventSearch:"Поиск по названию или коду",format:"Формат",allFormats:"Все форматы",allLevels:"Все",search:"Поиск по имени или коду",level:"Уровень",rank:"Место",name:"Игрок",rating:"Рейтинг",verified:"Уровень подтверждён",emptyEvents:"Нет турниров по этому фильтру.",emptyPlayers:"Нет игроков по этому фильтру.",loading:"Подключаемся к боту…",noTelegram:"Открой Mini App в Telegram",noTelegramBody:"Для просмотра клубных данных открой приложение из бота Padel Escape.",unauthorized:"Не удалось проверить доступ",unauthorizedBody:"Закрой приложение и открой его заново из бота. Если ошибка повторится, проверь, что ты в группе Padel Escape.",problem:"Не удалось загрузить данные",problemBody:"Сервер может ещё запускаться. Попробуй снова через несколько секунд.",retry:"Повторить",eventStatuses:{published:"Запись открыта",closed:"Запись закрыта",complete:"Завершён",completed:"Завершён",finished:"Завершён"},locale:"ru-RU"},
+    en: {heads:"Match center",sub:"Tournaments, players and club rankings.",events:"Tournaments",players:"Players",calendar:"Calendar",eventSearch:"Search by title or code",format:"Format",allFormats:"All formats",allLevels:"All",search:"Search by name or code",level:"Level",rank:"Place",name:"Player",rating:"Rating",verified:"Level verified",emptyEvents:"No tournaments match this filter.",emptyPlayers:"No players match this filter.",loading:"Connecting to the bot…",noTelegram:"Open the Mini App in Telegram",noTelegramBody:"Launch it from the Padel Escape bot to see club data.",unauthorized:"Access could not be verified",unauthorizedBody:"Close the app and open it from the bot. If the problem persists, check your Padel Escape group membership.",problem:"Could not load data",problemBody:"The server may still be starting. Try again in a few seconds.",retry:"Retry",eventStatuses:{published:"Registration open",closed:"Registration closed",complete:"Completed",completed:"Completed",finished:"Completed"},locale:"en-GB"},
   };
   const formatNames = new Map([
     ["Тренировка","Training"],["Матчи","Matches"],["Парные","Fixed pairs"],
@@ -23,6 +23,10 @@
   let language = tg && clean(tg.initDataUnsafe?.user?.language_code).startsWith("en") ? "en" : "ru";
   let data = null;
   let busy = false;
+  let selectedTab = "events";
+  let selectedDate = "";
+  let calendarMonth = "";
+  let calendarRefreshBusy = false;
   const copy = () => t[language];
   const displayFormat = value => language === "en" ? (formatNames.get(value) || value) : value;
   const displayDate = value => {
@@ -39,35 +43,180 @@
   };
   function applyLanguage() {
     document.documentElement.lang = language;
-    const ids = {headline:"heads",subtitle:"sub","show-events":"events","show-players":"players","events-title":"events","players-title":"players","format-label":"format","search-label":"search","level-label":"level","rank-title":"rank","name-title":"name","rating-title":"rating",retry:"retry"};
+    const calendarCopy = calendarWords[language];
+    $("calendar-prev").setAttribute("aria-label",calendarCopy.prev);
+    $("calendar-next").setAttribute("aria-label",calendarCopy.next);
+    const ids = {headline:"heads",subtitle:"sub","show-events":"events","show-players":"players","show-calendar":"calendar","calendar-title":"calendar","event-search-label":"eventSearch","events-title":"events","players-title":"players","format-label":"format","search-label":"search","level-label":"level","rank-title":"rank","name-title":"name","rating-title":"rating",retry:"retry"};
     for (const [id,key] of Object.entries(ids)) literal($(id),copy()[key]);
     $("sections").setAttribute("aria-label",language === "ru" ? "Разделы" : "Sections");
   }
   function showTab(selected) {
-    if (selected!=="events") closeScores();
-    for (const id of ["events","players"]) {
+    if (selected!==selectedTab) closeScores();
+    selectedTab = selected;
+    for (const id of ["events","players","calendar"]) {
       $(id).hidden = id !== selected;
       $("show-"+id).setAttribute("aria-pressed",String(id === selected));
     }
+    if (selected === "calendar" && data) {
+      renderCalendar();
+      void refreshCalendar();
+    }
   }
-  function renderEvents() {
-    closeScores();
-    const selection = $("format").value;
-    const events = asList(data.tournaments).filter(event => !selection || clean(event.format) === selection);
-    $("event-list").replaceChildren(...events.map(event => {
-      const card = create("li","event");
-      const format = clean(event.format);
-      if (format) card.append(create("span","tag",displayFormat(format)));
-      card.append(create("h3","",clean(event.title) || displayFormat(format) || copy().events));
-      const meta = [displayDate(event.start),clean(event.location)].filter(Boolean);
-      if (meta.length) card.append(create("p","",meta.join(" · ")));
+  const terms = value => norm(value).split(/\s+/).filter(Boolean);
+  const codeDigits = value => clean(value).replace(/[^a-z0-9]/gi,"").toLowerCase();
+  const matchesSearch = (field, code, searchTerms) => searchTerms.every(term =>
+    norm(field).includes(term) || (codeDigits(term) && codeDigits(code).includes(codeDigits(term))));
+  function makeEventCard(event, inCalendar=false) {
+    const card = create("li",inCalendar ? "event calendar-event" : "event");
+    const format = clean(event.format);
+    const phase = phaseOf(event);
+    if (format) card.append(create("span","tag",displayFormat(format)));
+    if (clean(event.code)) card.append(create("code","reference",event.code));
+    card.append(create("h3","",clean(event.title) || displayFormat(format) || copy().events));
+    const meta = [displayDate(event.start),clean(event.location)].filter(Boolean);
+    if (meta.length) card.append(create("p","",meta.join(" · ")));
+    if (inCalendar || phase==="live" || phase==="pending") {
+      card.append(create("span","phase-pill phase-"+phase,calendarWords[language][phase]));
+    } else {
       const status = copy().eventStatuses[clean(event.status)];
       if (typeof status === "string") card.append(create("p","state",status));
-      if (event.scoreboard===true && Number.isSafeInteger(event.id) && event.id>0) scorePicker(event,card);
-      return card;
-    }));
+    }
+    if (inCalendar && event.played === true) {
+      card.classList.add("played");
+      card.append(create("p","played-label",calendarWords[language].played));
+    }
+    if (event.scoreboard===true && Number.isSafeInteger(event.id) && event.id>0) scorePicker(event,card);
+    return card;
+  }
+  function renderEvents() {
+    if (selectedTab==="events") closeScores();
+    const selection = $("format").value;
+    const searchTerms = terms($("event-search").value);
+    const events = asList(data.tournaments).filter(event =>
+      (!selection || clean(event.format) === selection) &&
+      matchesSearch([event.title,event.location,event.format].map(clean).join(" "),event.code,searchTerms));
+    $("event-list").replaceChildren(...events.map(event=>makeEventCard(event)));
     literal($("event-count"),String(events.length));
     literal($("events-empty"),copy().emptyEvents).hidden = events.length !== 0;
+  }
+  const calendarWords = {
+    ru:{scheduled:"Запланирован",live:"Идёт сейчас",completed:"Завершён",pending:"Ждём итоги",played:"Ты играл(а)",prev:"Предыдущий месяц",next:"Следующий месяц",none:"На этот день турниров нет.",week:["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]},
+    en:{scheduled:"Scheduled",live:"In progress",completed:"Completed",pending:"Awaiting results",played:"You played",prev:"Previous month",next:"Next month",none:"No tournaments on this day.",week:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]}
+  };
+  const phaseOf = event => ["scheduled","live","completed","pending"].includes(clean(event.phase)) ?
+    event.phase : event.status==="completed" ? "completed" : "scheduled";
+  const dateKey = new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dubai",year:"numeric",month:"2-digit",day:"2-digit"});
+  function dubaiDay(date) {
+    if (Number.isNaN(date.getTime())) return "";
+    const parts = Object.fromEntries(dateKey.formatToParts(date).map(x=>[x.type,x.value]));
+    return [parts.year.padStart(4,"0"),parts.month,parts.day].join("-");
+  }
+  const dateFormat = opts => new Intl.DateTimeFormat(copy().locale,{...opts,timeZone:"Asia/Dubai"});
+  const isoDate = key => new Date(key+"T00:00:00+04:00");
+  function calendarSelect(key) {
+    if (key===selectedDate) return;
+    closeScores();
+    selectedDate=key;
+    renderCalendar(true);
+  }
+  function shiftCalendar(offset) {
+    if (!calendarMonth) return;
+    const [year,month]=calendarMonth.split("-").map(Number);
+    const next=new Date(Date.UTC(year,month-1+offset,1,12));
+    const candidate=dubaiDay(next);
+    if (next.getUTCFullYear()<2000 || next.getUTCFullYear()>2100) return;
+    closeScores();
+    calendarMonth=candidate.slice(0,7);
+    selectedDate=candidate;
+    renderCalendar();
+  }
+  function renderCalendar(restoreFocus=false) {
+    if (!data) return;
+    const words=calendarWords[language];
+    const today=dubaiDay(new Date());
+    if (!calendarMonth) {
+      calendarMonth=today.slice(0,7);
+      selectedDate=today;
+    }
+    const [year,month]=calendarMonth.split("-").map(Number);
+    const first=new Date(Date.UTC(year,month-1,1,12));
+    const count=new Date(Date.UTC(year,month,0,12)).getUTCDate();
+    const offset=(first.getUTCDay()+6)%7;
+    const byDay=new Map();
+    for (const event of asList(data.tournaments)) {
+      if (!Number.isFinite(event.start) || event.start<=0 || Math.abs(event.start)>8.64e12) continue;
+      const key=dubaiDay(new Date(event.start*1000));
+      if (key.slice(0,7)!==calendarMonth) continue;
+      if (!byDay.has(key)) byDay.set(key,[]);
+      byDay.get(key).push(event);
+    }
+    const monthName = dateFormat({month:"long",year:"numeric"}).format(first);
+    literal($("calendar-month"),monthName);
+    const phases=["scheduled","live","completed","pending"];
+    const dayFmt=dateFormat({dateStyle:"long"});
+    const cells=words.week.map(day=>create("span","calendar-weekday",day));
+    for (let i=0;i<offset;i++) cells.push(create("span","calendar-pad"));
+    for (let day=1;day<=count;day++) {
+      const key=calendarMonth+"-"+String(day).padStart(2,"0");
+      const rows=byDay.get(key)||[];
+      const labels=phases.filter(p=>rows.some(e=>phaseOf(e)===p));
+      const played=rows.some(e=>e.played===true);
+      const tile=create("button","calendar-tile"+(played?" played":""));
+      tile.type="button";
+      tile.dataset.day=key;
+      tile.setAttribute("aria-pressed",String(key===selectedDate));
+      if (key===today) tile.setAttribute("aria-current","date");
+      tile.setAttribute("aria-label",[dayFmt.format(isoDate(key)),...labels.map(p=>words[p]),played?words.played:""].filter(Boolean).join(" · "));
+      tile.addEventListener("click",()=>calendarSelect(key));
+      tile.append(create("span","calendar-number",String(day)));
+      const dots=create("span","calendar-dots");
+      dots.setAttribute("aria-hidden","true");
+      for (const p of labels) dots.append(create("span","calendar-dot phase-"+p));
+      tile.append(dots);
+      cells.push(tile);
+    }
+    $("calendar-grid").replaceChildren(...cells);
+    const selected=byDay.get(selectedDate)||[];
+    literal($("calendar-day"),dayFmt.format(isoDate(selectedDate)));
+    $("calendar-list").replaceChildren(...selected.map(event=>makeEventCard(event,true)));
+    literal($("calendar-empty"),words.none).hidden=selected.length>0;
+    const legend=phases.map(p=>{
+      const item=create("li");
+      item.append(create("span","calendar-dot phase-"+p),create("span","",words[p]));
+      return item;
+    });
+    const outline=create("li");
+    outline.append(create("span","calendar-outline"),create("span","",words.played));
+    $("calendar-legend").replaceChildren(...legend,outline);
+    if (restoreFocus) {
+      const active=cells.find(x=>x.dataset?.day===selectedDate);
+      if (active) active.focus();
+    }
+  }
+  async function refreshCalendar() {
+    if (!data || !tg?.initData || opened || document.hidden || selectedTab!=="calendar" || calendarRefreshBusy) return;
+    calendarRefreshBusy=true;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),20000);
+    try {
+      const response=await fetch("/miniapp/api/bootstrap",{
+        method:"GET",headers:{Authorization:"tma "+tg.initData,Accept:"application/json"},
+        cache:"no-store",credentials:"omit",redirect:"error",signal:controller.signal
+      });
+      if (!response.ok) return;
+      const value=await response.json();
+      if (!Array.isArray(value.tournaments) || opened || selectedTab!=="calendar") return;
+      if (JSON.stringify(data.tournaments)!==JSON.stringify(value.tournaments)) {
+        data.tournaments=value.tournaments;
+        renderCalendar();
+        renderEvents();
+      }
+    } catch {
+      // Keep the last verified view available during a transient connection failure.
+    } finally {
+      clearTimeout(timer);
+      calendarRefreshBusy=false;
+    }
   }
   const scoreWords = {
     ru: {open:"Счёт и раунды",close:"Свернуть счёт",loading:"Загрузка счёта…",none:"Счёт пока не внесён.",standings:"Текущая таблица",round:"Раунд",court:"Корт",refresh:"Обновить",next:"Следующий раунд",edit:"Исправить",shuffle:"Перемешать",add:"Добавить корт",remove:"Убрать корт",cancel:"Отмена",save:"Сохранить счёт",saved:"Счёт сохранён.",final:"Завершить и начислить рейтинг",recalc:"Пересчитать рейтинг",finalCheck:"Подтвердить результаты и пересчитать рейтинг?",finalized:"Результаты учтены в рейтинге.",dirty:"Счёт исправлен. Чтобы обновить рейтинг, подтверди результаты ещё раз.",scoreA:"Счёт команды А",scoreB:"Счёт команды Б",teamA:"Команда А",teamB:"Команда Б",choose:"Игрок",confirmed:"Подтверждено",bench:"Вне кортов в этом раунде",notEnough:"Для авто нужно по 4 игрока на корт. Можно подождать записи или заполнить состав вручную.",fixedHint:"Пары остаются прежними там, где этого требуют правила формата.",discard:"Заменить состав и сбросить введённый счёт в форме? Сохранённый раунд не изменится, пока не нажмёшь «Сохранить».",change:"Состав или раунды уже изменились. Обнови счёт и открой раунд заново.",invalid:"Проверь состав и счёт: 4 разных игрока на корт, никто не играет на двух кортах.",failure:"Не удалось обновить счёт. Попробуй ещё раз.",scoreTotal:"Нужна сумма очков",unchanged:"Другая раскладка недоступна без изменения правил формата."},
@@ -134,7 +283,7 @@
   }
   function scorePicker(event,card) {
     const panel=create("section","score-panel");
-    panel.id="score-"+event.id;
+    panel.id="score-"+event.id+(card.className.includes("calendar-event")?"-calendar":"");
     panel.hidden=true;
     const button = makeButton(scores().open,()=>{
       if (opened?.id===event.id) {closeScores();return;}
@@ -338,14 +487,15 @@
   }
   const ratingNumber = new Intl.NumberFormat("en-US",{minimumFractionDigits:3,maximumFractionDigits:3,useGrouping:false});
   function renderPlayers() {
-    const terms = norm($("search").value).split(/\s+/).filter(Boolean);
+    const searchTerms = terms($("search").value);
     const level = $("level").value;
     const players = asList(data.players).filter(row =>
-      (!level || clean(row.level) === level) && terms.every(term => norm(row.name).includes(term)));
+      (!level || clean(row.level) === level) && matchesSearch(row.name,row.code,searchTerms));
     $("player-list").replaceChildren(...players.map(row => {
       const tr = create("tr");
       const rank = Number.isInteger(row.rank) && row.rank > 0 ? String(row.rank) : "—";
       const name = create("td","",clean(row.name) || "—");
+      if (clean(row.code)) name.append(create("code","reference player-reference",row.code));
       const meta = [clean(row.level),row.verified === true ? "✓ "+copy().verified : ""].filter(Boolean);
       if (meta.length) name.append(create("span","player-meta",meta.join(" · ")));
       const rating = typeof row.rating === "number" && Number.isFinite(row.rating) ? ratingNumber.format(row.rating) : "—";
@@ -403,6 +553,12 @@
   applyLanguage();
   $("show-events").addEventListener("click",() => showTab("events"));
   $("show-players").addEventListener("click",() => showTab("players"));
+  $("show-calendar").addEventListener("click",() => showTab("calendar"));
+  $("calendar-prev").addEventListener("click",() => shiftCalendar(-1));
+  $("calendar-next").addEventListener("click",() => shiftCalendar(1));
+  $("event-search").addEventListener("input",renderEvents);
+  document.addEventListener("visibilitychange",()=>void refreshCalendar());
+  setInterval(()=>void refreshCalendar(),55000 + Math.floor(Math.random()*12000));
   $("format").addEventListener("change",renderEvents);
   $("search").addEventListener("input",renderPlayers);
   $("level").addEventListener("change",renderPlayers);
