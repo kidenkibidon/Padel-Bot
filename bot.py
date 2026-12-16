@@ -214,8 +214,6 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if show_commands:
             rows.insert(0, [("Commands" if language() == "en" else "Команды", "commands")])
         keyboard = kb(rows)
-        if self.mini_app_url:
-            keyboard["inline_keyboard"].insert(0, self.mini_app_button())
         return self.send(uid, tr('🎾 <b>PADEL ESCAPE</b>\nВыберите действие:'), keyboard)
 
     def open_commands(self, uid):
@@ -232,8 +230,6 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         if registered:
             rows.append([(f"/start · {tr('Меню')}", "menu")])
         keyboard = kb(rows)
-        if self.mini_app_url:
-            keyboard["inline_keyboard"].insert(0, self.mini_app_button())
         return self.send(uid, "<b>Commands</b>" if english else "<b>Команды</b>", keyboard)
 
     def mini_app_button(self):

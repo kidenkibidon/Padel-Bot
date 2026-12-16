@@ -84,11 +84,8 @@ class DomainTests(unittest.TestCase):
         self.repeat_click("nickname_cancel", uid=1)
         self.assertIn("nickname", actions())
 
-    def test_miniapp_launch_button_is_private_and_works_without_default_menu(self):
+    def test_explicit_miniapp_command_is_private(self):
         self.app.mini_app_url = "https://test.example/miniapp/"
-        self.app.menu(1)
-        menu = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(menu[0][0]["web_app"], {"url": self.app.mini_app_url})
         message = {"from": {"id": 1, "first_name": "Player"}, "text": "/miniapp",
                    "chat": {"id": -123, "type": "supergroup"}}
         n = len(self.api.calls)
@@ -104,12 +101,13 @@ class DomainTests(unittest.TestCase):
         self.app.handle({"message": {"from": {"id": 1, "first_name": "Player"},
             "chat": {"id": 1, "type": "private"}, "text": "/start"}})
         rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertIn({"text": "Команды", "callback_data": "commands"}, [b for row in rows for b in row])
+        self.assertEqual(rows[0], [{"text": "Команды", "callback_data": "commands"}])
+        self.assertFalse(any("web_app" in b for row in rows for b in row))
         self.repeat_click("commands", uid=1)
         rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
         self.assertTrue(any(b.get("callback_data") == "events" for row in rows for b in row))
         self.assertFalse(any(b.get("callback_data") == "admin" for row in rows for b in row))
-        self.assertEqual(rows[0][0]["web_app"]["url"], self.app.mini_app_url)
+        self.assertFalse(any("web_app" in b for row in rows for b in row))
         self.s.touch_user({"id": 999, "first_name": "Owner"}, True)
         self.s.register(999, "", "C")
         self.repeat_click("commands", uid=999)
@@ -119,7 +117,11 @@ class DomainTests(unittest.TestCase):
         self.app.handle({"message": {"from": {"id": 1, "first_name": "Player"},
             "chat": {"id": 1, "type": "private"}, "text": "/start"}})
         rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertIn({"text": "Commands", "callback_data": "commands"}, [b for row in rows for b in row])
+        self.assertEqual(rows[0], [{"text": "Commands", "callback_data": "commands"}])
+        self.assertFalse(any("web_app" in b for row in rows for b in row))
+        self.repeat_click("commands", uid=1)
+        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+        self.assertFalse(any("web_app" in b for row in rows for b in row))
 
     def test_commands_during_registration_preserves_tournament_invite(self):
         uid = 77
