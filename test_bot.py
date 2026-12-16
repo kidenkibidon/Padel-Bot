@@ -64,7 +64,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(self.app.event_keyboard(self.eid)["inline_keyboard"],
                          [[{"text": "Иду", "callback_data": f"go:{self.eid}"},
                            {"text": "Не иду", "callback_data": f"no:{self.eid}"},
-                           {"text": "Не уверен", "callback_data": f"queue:{self.eid}"}],
+                           {"text": "Думаю", "callback_data": f"queue:{self.eid}"}],
                           [{"text": "Списки игроков", "callback_data": f"list:{self.eid}:0"}]])
 
     def test_optional_nickname_changes_only_public_label(self):
@@ -195,6 +195,14 @@ class DomainTests(unittest.TestCase):
         self.s.join(self.eid, 1, "go")
         self.s.join(self.eid, 1, "go")
         self.assertEqual(len(self.s.entries(self.eid)), 1)
+
+    def test_thinking_is_shown_in_tournament_card_without_reserving_a_place(self):
+        self.s.join(self.eid, 1, "queue")
+        self.assertEqual(self.s.entries(self.eid)[0]["status"], "unsure")
+        e = self.s.event(self.eid)
+        self.assertIn("Думает: 1", self.app.card_text(e))
+        self.assertIn("<b>Думает</b>", self.app.card_text(e))
+        self.assertIn("— Думает", self.app.roster_text(self.eid)[0])
 
     def test_waitlist_never_reserves_and_stale_buttons_do_not_mutate(self):
         self.fill()
@@ -1768,7 +1776,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(len(self.s.entries(self.eid)), 5)
         self.app.callback(self.group_query(f"queue:{self.eid}", 6))
         self.assertEqual(self.s.entry(self.eid, 6)["status"], "unsure")
-        self.assertIn("Не уверен", self.api.calls[-1][1]["text"])
+        self.assertIn("Думаю", self.api.calls[-1][1]["text"])
         self.assertTrue(all(m == "answerCallbackQuery" for m,p in self.api.calls))
 
     def test_group_confirmed_cancellation_requires_private_consent_keeps_payment(self):

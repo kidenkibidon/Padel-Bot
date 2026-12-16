@@ -31,7 +31,7 @@ LOG = logging.getLogger("padel")
 TZ = ZoneInfo("Asia/Dubai")
 DEFAULT_LEVELS = list(LEVEL_START_RATINGS)
 LABELS = {"confirmed": "Иду", "ready": "Жду место", "offered": "Предложено место",
-          "unsure": "Пока не уверен", "declined": "Не иду"}
+          "unsure": "Думает", "declined": "Не иду"}
 STATUSES = {"draft": "Черновик", "published": "Запись открыта", "closed": "Запись закрыта",
             "completed": "Завершён", "cancelled": "Отменён", "trash": "Корзина"}
 FORMATS = ["Americano", "Mexicano", "Тренировка", "Матчи", "Парные", "Король корта", KING_FIXED_LABEL]
@@ -354,13 +354,13 @@ class App(LiveRoundUI, CourtCatalogUI):
             signups.append(f"Запись до {close} (Дубай)")
         signups.append(f"<b>{STATUSES[e['status']]}</b>")
         if e["status"] not in ("draft", "trash"):
-            signups.append(f"<b>Идут: {n}/{e['capacity']}</b>\nОчередь: {waiting} · Не уверены: {unsure} · Не идут: {no}")
+            signups.append(f"<b>Идут: {n}/{e['capacity']}</b>\nОчередь: {waiting} · Думает: {unsure} · Не идут: {no}")
         text = "\n\n".join("\n".join(block) for block in (lines, details, venue, participation, signups) if block)
         payment_note = ("\n\n<b>Запись строго после предоплаты ❗️</b>"
                         if self.payment_button(e) else "")
         # Keep full names in the paginated list; leave room for its pointer in photo captions.
         suffix = "\n… Полный список — по кнопке ниже."
-        for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Не уверены", ("unsure",)), ("Не идут", ("declined",))):
+        for title, states in (("Идут", ("confirmed",)), ("Очередь", ("ready",)), ("Думает", ("unsure",)), ("Не идут", ("declined",))):
             selected = [r for r in entries if r["status"] in states]
             if not selected:
                 continue
@@ -395,7 +395,7 @@ class App(LiveRoundUI, CourtCatalogUI):
 
     def event_keyboard(self, eid, event=None):
         event = event if event is not None else self.s.event(eid)
-        keyboard = kb([[("Иду", f"go:{eid}"), ("Не иду", f"no:{eid}"), ("Не уверен", f"queue:{eid}")],
+        keyboard = kb([[("Иду", f"go:{eid}"), ("Не иду", f"no:{eid}"), ("Думаю", f"queue:{eid}")],
                   [("Списки игроков", f"list:{eid}:0")]])
         if button := self.payment_button(event):
             keyboard["inline_keyboard"].insert(0, [button])
@@ -770,9 +770,9 @@ class App(LiveRoundUI, CourtCatalogUI):
             if en["status"] == "confirmed":
                 if event["status"] in ("published", "closed"):
                     rows += [[("Снять с турнира", f"withdraw:{eid}:{target}"),
-                              ("В неуверенные", f"move:{eid}:{target}:queue")]]
+                              ("Статус «Думает»", f"move:{eid}:{target}:queue")]]
             else:
-                rows += [[("В неуверенные", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
+                rows += [[("Статус «Думает»", f"move:{eid}:{target}:queue"), ("Не идёт", f"move:{eid}:{target}:no")]]
             if en["status"] == "confirmed":
                 if not self.s.results(eid) and self.s.event(eid)["status"] in ("published","closed","completed"):
                     rows += [[("Заменить игрока", f"rstart:{eid}:{target}")]]
@@ -1711,7 +1711,7 @@ class App(LiveRoundUI, CourtCatalogUI):
         status = self.s.join(eid, uid, action, protect_confirmed=True)
         messages = {"confirmed": "✅ Вы записаны на турнир.",
                     "ready": "Основной состав заполнен. Вы в листе ожидания.",
-                    "unsure": "Вы отметили «Не уверен». Место не зарезервировано.",
+                    "unsure": "Вы отметили «Думаю». Место не зарезервировано.",
                     "declined": "Вы отметили «Не иду»."}
         self.group_answer(q, messages[status])
 
