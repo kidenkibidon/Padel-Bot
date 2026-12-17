@@ -96,44 +96,39 @@ class DomainTests(unittest.TestCase):
         only_row, = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
         self.assertEqual(only_row[0]["web_app"], {"url": self.app.mini_app_url})
 
-    def test_commands_button_opens_private_player_menu_and_hides_admin_from_players(self):
+    def test_simplified_private_menu_ru_en(self):
         self.app.mini_app_url = "https://test.example/miniapp/"
-        self.app.handle({"message": {"from": {"id": 1, "first_name": "Player"},
-            "chat": {"id": 1, "type": "private"}, "text": "/start"}})
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(rows[0], [{"text": "Команды", "callback_data": "commands"}])
-        self.assertFalse(any("web_app" in b for row in rows for b in row))
-        self.repeat_click("commands", uid=1)
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertTrue(any(b.get("callback_data") == "events" for row in rows for b in row))
-        self.assertFalse(any(b.get("callback_data") == "admin" for row in rows for b in row))
-        self.assertFalse(any("web_app" in b for row in rows for b in row))
-        self.s.touch_user({"id": 999, "first_name": "Owner"}, True)
-        self.s.register(999, "", "C")
-        self.repeat_click("commands", uid=999)
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertTrue(any(b.get("callback_data") == "admin" for row in rows for b in row))
-        self.s.setting("language:1", "en")
-        self.app.handle({"message": {"from": {"id": 1, "first_name": "Player"},
-            "chat": {"id": 1, "type": "private"}, "text": "/start"}})
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(rows[0], [{"text": "Commands", "callback_data": "commands"}])
-        self.assertFalse(any("web_app" in b for row in rows for b in row))
-        self.repeat_click("commands", uid=1)
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertFalse(any("web_app" in b for row in rows for b in row))
+        removed = {"commands", "waiting", "avail", "interest"}
+        retained = {"events", "mine", "ranking:all:0", "history:0", "profile"}
+        for uid in (1, 999):
+            self.s.touch_user({"id": uid, "first_name": "Player"}, True)
+            self.s.register(uid, "", "C")
+            for lang in ("ru", "en"):
+                self.s.setting(f"language:{uid}", lang)
+                self.app.handle({"message": {"from": {"id": uid, "first_name": "Player"},
+                    "chat": {"id": uid, "type": "private"}, "text": "/start"}})
+                rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+                actions = {b["callback_data"] for row in rows for b in row}
+                self.assertFalse(removed & actions)
+                self.assertTrue(retained <= actions)
+                self.assertEqual("admin" in actions, uid == 999)
+                _, commands = next((m, data) for m, data in reversed(self.api.calls)
+                                   if m == "setMyCommands")
+                self.assertFalse({"availability", "play"} &
+                                 {c["command"] for c in commands["commands"]})
 
-    def test_commands_during_registration_preserves_tournament_invite(self):
+    def test_registration_hides_commands_and_preserves_tournament_invite(self):
         uid = 77
-        self.app.handle({"message": {"from": {"id": uid, "first_name": "New"},
-            "chat": {"id": uid, "type": "private"}, "text": f"/start ego_{self.eid}"}})
+        for lang in ("ru", "en"):
+            self.s.setting(f"language:{uid}", lang)
+            self.app.handle({"message": {"from": {"id": uid, "first_name": "New"},
+                "chat": {"id": uid, "type": "private"}, "text": f"/start ego_{self.eid}"}})
+            self.assertEqual(self.s.session(uid)["pending"], ["go", self.eid])
+            rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+            self.assertFalse(any(b.get("callback_data") == "commands" for row in rows for b in row))
+        # Old, already-delivered Commands messages must not discard an invite.
         before = self.s.session(uid)
-        self.assertEqual(before["pending"], ["go", self.eid])
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertTrue(any(b.get("callback_data") == "commands" for row in rows for b in row))
         self.repeat_click("commands", uid=uid)
-        rows = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
-        self.assertTrue(any(b.get("callback_data") == "commands_register" for row in rows for b in row))
         self.repeat_click("commands_register", uid=uid)
         self.assertEqual(self.s.session(uid), before)
 
