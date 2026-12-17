@@ -209,17 +209,14 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             raise RuleError(tr('Шапка не сохранилась. Пришлите фото ещё раз.'))
         return photos[-1]["file_id"]
 
-    def menu(self, uid, show_commands=False):
+    def menu(self, uid):
         rows = [[(tr('Ближайшие турниры'), "events"), (tr('Мои регистрации'), "mine")],
-                [(tr('Моя очередь'), "waiting"), (tr('Мой профиль'), "profile")],
                 [(tr('Мой Рейтинг 🏆'), "ranking:all:0"), (tr('Мои результаты'), "history:0")],
-                [(tr('Моё время 🎾'), "avail"), (tr('Хочу сыграть'), "interest")]]
+                [(tr('Мой профиль'), "profile")]]
         rows.append([("🇷🇺 Русский" if language() == "en" else "🇬🇧 English",
                       "lang:ru" if language() == "en" else "lang:en")])
         if self.is_admin(uid):
             rows.append([(tr('Админка'), "admin")])
-        if show_commands:
-            rows.insert(0, [("Commands" if language() == "en" else "Команды", "commands")])
         keyboard = kb(rows)
         return self.send(uid, tr('🎾 <b>PADEL ESCAPE</b>\nВыберите действие:'), keyboard)
 
@@ -243,15 +240,19 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         label = "🎾 Open Mini App" if language() == "en" else "🎾 Открыть Mini App"
         return [{"text": label, "web_app": {"url": self.mini_app_url}}]
 
+    def sync_chat_commands(self, uid):
+        try:
+            self.api.call("setMyCommands", scope={"type": "chat", "chat_id": uid},
+                          commands=private_commands())
+        except APIError:
+            pass
+
     def select_language(self, uid, choice):
         if choice not in ("ru", "en"):
             raise RuleError(tr('Неизвестный язык.'))
         self.s.setting(f"language:{uid}", choice)
         with using_language(choice):
-            try:
-                self.api.call("setMyCommands", scope={"type":"chat","chat_id":uid}, commands=private_commands())
-            except APIError:
-                pass
+            self.sync_chat_commands(uid)
             if (self.s.user(uid) or {}).get("level"):
                 return self.menu(uid)
             return self.level_prompt(uid) if (self.s.session(uid) or {}).get("kind") == "register" else self.start_registration(uid)
@@ -677,7 +678,6 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         rows = [[(f"{level} · {LEVEL_START_RATINGS[level]:.3f}", f"level_v2:{level}")] for level in self.levels]
         rows.append([("🇷🇺 Русский" if language() == "en" else "🇬🇧 English",
                       "lang:ru" if language() == "en" else "lang:en")])
-        rows.append([("Commands" if language() == "en" else "Команды", "commands")])
         self.send(uid, tr('Выберите свой стартовый уровень игры. Далее числовой рейтинг и буквенный уровень будут обновляться по результатам турниров.'), kb(rows))
 
     def admin_menu(self, uid):
@@ -1498,7 +1498,6 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 mid = message.get("message_id")
         text = ("🎾 <b>PADEL ESCAPE</b>\nВыберите свой уровень игры один раз в личном чате. "
                 "Там же находятся турниры, ваши записи и профиль.\n"
-                "Хотите сыграть сегодня или завтра? Откройте бота и нажмите «Хочу сыграть».\n"
                 "Запись на конкретный турнир — кнопками под его карточкой. "
                 "Ответ на нажатие виден только вам.\n\n"
                 "English: open the bot and send /eng.")
@@ -1627,6 +1626,8 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                     except APIError:
                         self.send(uid, "I couldn't open this tournament. Try the button again in a moment.")
                 return
+            if self.s.get_setting(f"language:{uid}") in ("ru", "en"):
+                self.sync_chat_commands(uid)
             self.pause_wizard(uid)
             pending = None
             if len(args) == 2 and args[1].startswith("e"):
@@ -1645,7 +1646,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
                 else:
                     self.choice(uid, pending[1], pending[0])
             else:
-                self.menu(uid, show_commands=True)
+                self.menu(uid)
             return
         if cmd == "/admin":
             self.pause_wizard(uid)
@@ -1971,7 +1972,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
         elif action == "rep":
             self.repeat_callback(uid, parts)
         elif action == "menu":
-            self.menu(uid, show_commands=True)
+            self.menu(uid)
         elif action == "commands":
             self.open_commands(uid)
         elif action == "commands_register":
@@ -2685,8 +2686,6 @@ def private_commands():
         {"command": "admin", "description": tr('Админка')},
         {"command": "id", "description": tr('Мой Telegram ID')},
         {"command": "cancel", "description": tr('Отменить текущий ввод')},
-        {"command": "availability", "description": tr('Моё время 🎾')},
-        {"command": "play", "description": tr('Хочу сыграть сегодня или завтра')},
         {"command": "eng", "description": "English"},
         {"command": "ru", "description": tr('Русский')},
     ]
