@@ -2,11 +2,14 @@ from i18n import using_language, tr, trf
 """Opt-in, local moderation for the one explicitly bound group."""
 import hashlib
 import html
+import logging
 import re
 import secrets
 import unicodedata
 
 from core import RuleError
+
+LOG = logging.getLogger("padel")
 
 
 TERMS = re.compile(
@@ -48,25 +51,21 @@ def risk(content):
 
 class ModerationUI:
     def _spam_group(self):
-        return int(self.s.get_setting("group_id", 0) or 0)
+        return int(self.s.get_setting("group_id", self.group) or 0)
 
     def _spam_mode(self, chat):
         return self.s.get_setting(f"antispam:{chat}", "off")
-
-    def _spam_owner(self, uid):
-        if uid != self.owner:
-            raise RuleError(tr('Антиспамом управляет только владелец бота.'))
 
     def _spam_panel(self, uid, chat, note=""):
         labels = {"off":tr('Выключен'), "review":tr('Только уведомления'), "auto":tr('Удалять явный спам')}
         buttons = [[{"text":label, "callback_data":f"spam_mode:{chat}:{mode}"}]
                    for mode,label in labels.items()]
         buttons.append([{"text":tr('Админка'), "callback_data":"admin"}])
-        self.send(uid, trf('<b>Антиспам</b> · только привязанная группа\nСейчас: {0}.\nУведомления приходят только сюда. Бан и мут не применяются. Для удаления бот должен быть администратором с правом удалять сообщения.', format((labels[self._spam_mode(chat)]), ''))
+        self.send(uid, trf('<b>Антиспам</b> · только привязанная группа\nСейчас: {0}.\nУведомления приходят администраторам в личку. Бан и мут не применяются. Для удаления бот должен быть администратором с правом удалять сообщения.', format((labels[self._spam_mode(chat)]), ''))
                   + ("\n\n" + note if note else ""), {"inline_keyboard":buttons})
 
     def spam_callback(self, uid, parts):
-        self._spam_owner(uid)
+        self.admin(uid)
         chat = self._spam_group()
         if not chat:
             raise RuleError(tr('Сначала привяжите тестовую группу через /bind.'))
@@ -151,12 +150,20 @@ class ModerationUI:
         cases = [c for c in cases if c["mid"] != mid][-19:]
         cases.append(dict(mid=mid,uid=uid,token=token,hash=digest,when=self.s.clock(),pending=not deleted))
         self.s.setting(f"antispam_cases:{chat}",cases)
-        snippet = re.sub(r"https?://\S+|(?:t\.me|telegram\.me)/\S+|@[\w_]+|\+?\d[\d ()-]{7,}\d",
-                         tr('[скрыто]'), content[:240], flags=re.I)
-        with using_language(self.s.chat_language(self.owner)):
-            keyboard = None if deleted else {"inline_keyboard":[[
-                {"text":tr('Удалить'), "callback_data":f"spam_del:{chat}:{token}"},
-                {"text":tr('Оставить'), "callback_data":f"spam_keep:{chat}:{token}"}]]}
-            self.send(self.owner, (tr('<b>Антиспам: сообщение удалено</b>') if deleted else tr('<b>Антиспам: нужна проверка</b>'))
-                      + (tr(' · после правки') if edited else "") + "\n\n" + html.escape(snippet), keyboard)
+        for admin_id in sorted(self.admins):
+            if not self.is_admin(admin_id):
+                continue
+            try:
+                with using_language(self.s.chat_language(admin_id)):
+                    snippet = re.sub(r"https?://\S+|(?:t\.me|telegram\.me)/\S+|@[\w_]+|\+?\d[\d ()-]{7,}\d",
+                                     tr('[скрыто]'), content[:240], flags=re.I)
+                    keyboard = None if deleted else {"inline_keyboard":[[
+                        {"text":tr('Удалить'), "callback_data":f"spam_del:{chat}:{token}"},
+                        {"text":tr('Оставить'), "callback_data":f"spam_keep:{chat}:{token}"}]]}
+                    self.send(admin_id, (tr('<b>Антиспам: сообщение удалено</b>') if deleted else tr('<b>Антиспам: нужна проверка</b>'))
+                              + (tr(' · после правки') if edited else "") + "\n\n" + html.escape(snippet), keyboard)
+            except Exception as exc:
+                # The other admin must still receive the alert if this DM is unavailable.
+                # Keep user IDs, snippets and provider response data out of logs.
+                LOG.warning("Anti-spam notification failed (%s)", type(exc).__name__)
         return deleted

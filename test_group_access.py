@@ -77,6 +77,32 @@ class GroupAccessTests(unittest.TestCase):
         self.fixture.repeat_click(f"go:{self.fixture.eid}", uid=4)
         self.assertEqual(self.store.entry(self.fixture.eid,4)["status"], "confirmed")
 
+    def test_both_admins_have_moderation_controls_and_private_alerts(self):
+        for uid in (999, 2):
+            self.message(uid, "/admin")
+            keyboard = self.api.calls[-1][1]["reply_markup"]["inline_keyboard"]
+            self.assertIn("spam", [b["callback_data"] for row in keyboard for b in row])
+
+        self.fixture.repeat_click("spam_mode:-123:review", uid=2)
+        self.assertEqual(self.store.get_setting("antispam:-123"), "review")
+        self.fixture.repeat_click("spam_mode:-123:off", uid=3)
+        self.assertEqual(self.store.get_setting("antispam:-123"), "review")
+
+        self.api.calls.clear()
+        self.message(4, "МД Gold и марки", self.group)
+        alerts = [p for m, p in self.api.calls if m == "sendMessage"]
+        self.assertEqual({p["chat_id"] for p in alerts}, {999, 2})
+        keep = alerts[0]["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+        self.fixture.repeat_click(keep, uid=2)
+        self.assertFalse(self.store.get_setting("antispam_cases:-123")[0]["pending"])
+
+        self.roles[2] = "member"
+        self.fixture.repeat_click("spam_mode:-123:off", uid=2)
+        self.assertEqual(self.store.get_setting("antispam:-123"), "review")
+        self.api.calls.clear()
+        self.message(4, "Есть в наличии МД Gold и марки", self.group)
+        self.assertEqual([p["chat_id"] for m, p in self.api.calls if m == "sendMessage"], [999])
+
     def test_miniapp_denies_outsider_and_revoked_admin_in_existing_session(self):
         app = MiniApp(self.app, TOKEN, (), now=lambda:NOW)
         for uid, admin in [(2, True), (3, False), (4, False), (41089, None), (999, True)]:

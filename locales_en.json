@@ -80,7 +80,7 @@
   "<b>Административная панель</b>": "<b>Admin panel</b>",
   "<b>Антиспам: нужна проверка</b>": "<b>Anti-spam: review needed</b>",
   "<b>Антиспам: сообщение удалено</b>": "<b>Anti-spam: message deleted</b>",
-  "<b>Антиспам</b> · только привязанная группа\nСейчас: {0}.\nУведомления приходят только сюда. Бан и мут не применяются. Для удаления бот должен быть администратором с правом удалять сообщения.": "<b>Anti-spam</b> · linked group only\nCurrent mode: {0}.\nAlerts only appear here. The bot won't ban or mute anyone. To delete messages, the bot must be an admin with permission to delete messages.",
+  "<b>Антиспам</b> · только привязанная группа\nСейчас: {0}.\nУведомления приходят администраторам в личку. Бан и мут не применяются. Для удаления бот должен быть администратором с правом удалять сообщения.": "<b>Anti-spam</b> · linked group only\nCurrent mode: {0}.\nAlerts are sent privately to the admins. The bot won't ban or mute anyone. To delete messages, the bot must be an admin with permission to delete messages.",
   "<b>Без рейтинга</b>": "<b>Unrated</b>",
   "<b>Доступность игроков 🎾</b>": "<b>Player availability 🎾</b>",
   "<b>Заготовка корта · {0}/{1}</b>\n": "<b>Court template · {0}/{1}</b>\n",
