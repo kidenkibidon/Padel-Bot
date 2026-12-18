@@ -693,7 +693,7 @@ class App(LiveRoundUI, CourtCatalogUI, ModerationUI):
             [(tr('Доступность и запросы 🎾'), "avadmin:week")],
             [(tr('Рассылка'), "broadcast"), (tr('Закреп регистрации'), "registration_post")],
             [(tr('Настройки'), "settings"), (tr('Как считается рейтинг'), "rating_rules")],
-            *([[(tr('Антиспам'), "spam")]] if uid == self.owner else []),
+            [(tr('Антиспам'), "spam")],
         ]))
 
     def admin_event(self, uid, eid):
